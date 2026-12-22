@@ -1,0 +1,32 @@
+# macOS 与 Xcode 本机状态
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
+# 构建缓存、应用包、隔离测试和本机资料
+/.build/
+/outputs/
+/Local/
+/generated_images/
+*.app/
+*.mp4
+*.mov
+
+# 本机协作约定、开发记录和未发布的计划
+/AGENTS.md
+/HANDOFF.md
+/TODO.md
+
+# 诊断输出、个人签名及本地环境
+*.log
+*.xcresult/
+*.dSYM/
+*.xcarchive/
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+!.env.example

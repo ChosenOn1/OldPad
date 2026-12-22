@@ -1,0 +1,25 @@
+{
+  "fill-specializations" : [
+    { "value" : { "solid" : "srgb:0.895,0.907,0.945,1.000" } },
+    { "appearance" : "dark", "value" : { "solid" : "srgb:0.170,0.180,0.218,1.000" } }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name-specializations" : [
+            { "value" : "OldPadLight.png" },
+            { "appearance" : "dark", "value" : "OldPadDark.png" }
+          ],
+          "name" : "OldPad",
+          "position" : { "scale" : 1.26, "translation-in-points" : [0, 0] }
+        }
+      ],
+      "shadow" : { "kind" : "layer-color", "opacity" : 0 },
+      "specular" : false,
+      "translucency" : { "enabled" : false, "value" : 0 }
+    }
+  ],
+  "supported-platforms" : { "squares" : ["macOS"] }
+}
