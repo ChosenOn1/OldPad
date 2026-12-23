@@ -233,6 +233,27 @@ private final class GridPage: TopView {
     static let snapKey = "OldPad.pageSnap"
 }
 
+// Keep the source of a three-finger drag across grid and folder transitions.
+enum ThreeFingerSource {
+    case device(UInt)
+    case view(ViewContact)
+
+    final class ViewContact {
+        private(set) var touching = false
+        private(set) var began: TimeInterval?
+
+        func update(three: Bool) {
+            if !three { began = nil }
+            else if !touching { began = ProcessInfo.processInfo.systemUptime }
+            touching = three
+        }
+
+        // AppKit can take over the sequence while the fingers are still down.
+        // Stop initiating drags but don't infer a lift for the current one.
+        func cancel() { touching = false }
+    }
+}
+
 /// Owns at most three pages. Search and page dots are siblings.
 final class PageDeck: TopView {
     let geo: GridGeometry
@@ -247,8 +268,8 @@ final class PageDeck: TopView {
     var currentRange: Range<Int> { layout.range(on: page) }
     var onTemporaryPage: Bool { page < 0 || page >= pageCount }
     private var hold: DispatchWorkItem?
-    private var threeAtPress = false
-    private var threeOnView = false
+    private var threeAtPress: ThreeFingerSource?
+    private let viewContact = ThreeFingerSource.ViewContact()
     private var arranging = false
     private var position: CGFloat = 0
     private(set) var page = 0
@@ -284,8 +305,8 @@ final class PageDeck: TopView {
     var onPage: ((_ page: Int, _ count: Int, _ animateIndicator: Bool) -> Void)?
     var onPress: ((AppEntry) -> Void)?
     var onOpenFolder: ((AppFolder) -> Void)?
-    var onLift: ((Tile, CGPoint) -> Bool)?
-    var hasThreeFingerContact: () -> Bool = { false }
+    var onLift: ((Tile, CGPoint, ThreeFingerSource?) -> Bool)?
+    var dragContact: () -> ThreeFingerContact? = { nil }
     var onContext: ((Tile, NSEvent) -> Void)?
     var onBlank: (() -> Void)?
     var count: Int { items.count }
@@ -311,7 +332,7 @@ final class PageDeck: TopView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
-            threeOnView = false
+            viewContact.cancel()
             cancelPress()
             stopPrefetch()
             removeSnap()
@@ -937,26 +958,31 @@ final class PageDeck: TopView {
     private func cancelHold() {
         hold?.cancel()
         hold = nil
-        threeAtPress = false
+        threeAtPress = nil
     }
 
     // macOS drives three-finger drag with ordinary mouse events. Count touches
     // only on touch events. Once lifted, AppKit's mouse-up owns the drop, even
     // when fingers leave and re-touch the trackpad to extend a long drag.
     private func updateTouches(_ event: NSEvent) {
-        threeOnView = event.touches(matching: .touching, in: self).count == 3
-        if threeOnView, hold != nil { threeAtPress = true }
+        viewContact.update(three: event.touches(matching: .touching, in: self).count == 3)
+        if viewContact.touching, hold != nil { threeAtPress = pickupSource }
     }
 
     override func touchesBegan(with event: NSEvent) { updateTouches(event) }
     override func touchesEnded(with event: NSEvent) { updateTouches(event) }
-    override func touchesCancelled(with event: NSEvent) { threeOnView = false }
+    override func touchesCancelled(with event: NSEvent) { viewContact.cancel() }
+
+    private var pickupSource: ThreeFingerSource? {
+        if let contact = dragContact(), contact.isRecent { return .device(contact.device) }
+        return threeAtPress ?? (viewContact.touching ? .view(viewContact) : nil)
+    }
 
     private func liftPressedIcon() {
         guard hold != nil, !dragged, !tracking, snap == nil, metal == nil,
               let origin = mouseStart, let tile = mouseItem,
               window?.isKeyWindow == true else { return }
-        if onLift?(tile, convert(origin, to: nil)) == true { cancelPress() }
+        if onLift?(tile, convert(origin, to: nil), pickupSource) == true { cancelPress() }
     }
 
     func liftForDrag(_ event: NSEvent, searching: Bool) {
@@ -966,7 +992,8 @@ final class PageDeck: TopView {
         let point = convert(event.locationInWindow, from: nil)
         let dx = abs(point.x - origin.x), dy = abs(point.y - origin.y)
         let resultDrag = searching && max(dx, dy) > 5 && (pageCount == 1 || dy > dx)
-        guard resultDrag || threeAtPress || threeOnView || hasThreeFingerContact() else { return }
+        threeAtPress = pickupSource
+        guard resultDrag || threeAtPress != nil else { return }
         liftPressedIcon()
     }
 
@@ -1000,7 +1027,7 @@ final class PageDeck: TopView {
         if mouseItem.large == nil { select(parent.number, member: mouseItem.container == nil ? nil : mouseItem.number) }
         else { select(nil) }
         guard !tracking, snap == nil, metal == nil, onLift != nil else { return }
-        threeAtPress = threeOnView || hasThreeFingerContact()
+        threeAtPress = pickupSource
         let task = DispatchWorkItem { [weak self] in self?.liftPressedIcon() }
         hold = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: task)

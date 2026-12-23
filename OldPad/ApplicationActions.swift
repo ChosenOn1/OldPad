@@ -30,7 +30,7 @@ enum ApplicationActions {
 
         init?(_ app: AppEntry, roots: [URL]) {
             let url = app.url
-            guard url.isFileURL, url.pathExtension.lowercased() == "app",
+            guard !app.isCustom, url.isFileURL, url.pathExtension.lowercased() == "app",
                   url.path == url.standardizedFileURL.path,
                   let root = roots.first(where: { url.path.hasPrefix($0.path + "/") }),
                   url.resolvingSymlinksInPath().path == url.path,

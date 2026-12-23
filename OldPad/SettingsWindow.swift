@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum LauncherIcon: String, CaseIterable {
     case dock = "ShowInDock"
@@ -28,31 +29,49 @@ enum PinchGesture: String, CaseIterable {
 }
 
 @MainActor
-final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
+final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, ObservableObject {
     enum Page: String, CaseIterable {
+        case general = "通用"
         case gestures = "快捷键与手势"
-        case icons = "程序坞与菜单栏"
-        case apps = "应用管理"
         case support = "反馈与支持"
         case about = "关于"
 
         var symbol: String {
             switch self {
+            case .general: return "gearshape"
             case .gestures: return "hand.pinch"
-            case .icons: return "dock.rectangle"
-            case .apps: return "square.grid.2x2"
             case .support: return "bubble.left.and.bubble.right"
             case .about: return "info.circle"
             }
         }
     }
 
-    @Published var page = Page.gestures
+    #if canImport(Sparkle)
+    let updates = AppUpdater()
+    #endif
+    @Published var page = Page.general {
+        didSet {
+            guard oldValue != page else { return }
+            if oldValue == .general { closeCustomSources() }
+            if oldValue == .gestures { closeGuide() }
+            #if canImport(Sparkle)
+            if window != nil && oldValue == .about { updates.leaveAbout() }
+            #endif
+        }
+    }
     @Published var showGuide = false
     @Published var hasHiddenApps = false
     @Published var scanning = false
+    @Published var customSources: [CustomAppSource] = []
+    @Published var customIssues: [String: String] = [:]
+    @Published var customSourceError: String?
+    @Published var customExpanded = false
+    @Published fileprivate private(set) var customNotice: String?
+    @Published fileprivate private(set) var resolvingCustomSources = false
+    @Published private var customPicker: NSOpenPanel?
+    private weak var customMenu: NSMenu?
+    private var customMenuHost: PanelMenuHost?
     @Published var linkFailed = false
-    @Published var gitHubNotice: UUID?
     @Published private(set) var detection = GestureDetection(pinch: nil, spread: nil)
     @Published private(set) var enabled = Set<PinchGesture>()
     @Published private(set) var connected = false
@@ -71,10 +90,138 @@ final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
     var applyIcon: (LauncherIcon, Bool) -> Bool = { _, _ in false }
     var manageHidden: () -> Void = {}
     var scan: () -> Void = {}
+    var addCustomSources: ([CustomAppSource]) -> Void = { _ in }
+    var removeCustomSource: (CustomAppSource) -> Void = { _ in }
+    var presentCustomPicker: (NSOpenPanel, NSWindow, @escaping ([URL]) -> Void) -> Void = { panel, host, finish in
+        panel.beginSheetModal(for: host) { [weak panel] result in
+            finish(result == .OK ? panel?.urls ?? [] : [])
+        }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         super.init()
+        #if canImport(Sparkle)
+        updates.canInteract = { [weak self] in self?.isActive(.about) == true }
+        updates.canChangeAutomatic = { [weak self] in self?.isActive(.general) == true }
+        #endif
+    }
+
+    private func isActive(_ target: Page) -> Bool {
+        page == target && window?.isVisible == true && window?.isKeyWindow == true
+    }
+
+    // A slow volume may keep resolving after the sheet closes. Never let that
+    // background work block the launcher's shortcut or gesture.
+    var isChoosingCustomSource: Bool { customMenu != nil || (customPicker != nil && !resolvingCustomSources) }
+    fileprivate var customSourceBusy: Bool { customPicker != nil }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard page == .general, let window, window.isVisible, window.isOnActiveSpace, customPicker == nil,
+              customMenu == nil else { menu.cancelTrackingWithoutAnimation(); return }
+        customMenu = menu
+        customMenuHost = PanelMenuHost(panel: window)
+        customMenuHost?.menuWillOpen(menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === customMenu else { return }
+        customMenuHost?.detach()
+        customMenuHost = nil
+        customMenu = nil
+    }
+
+    @objc fileprivate func didSelectSource(_ sender: NSPopUpButton) {
+        guard let kind = sender.selectedItem?.representedObject as? CustomAppSource.Kind,
+              let owner = sender.window, owner === window else { return }
+        // Let the pull-down finish tracking and return key focus before attaching the sheet.
+        RunLoop.main.perform(inModes: [.default]) { [weak self, weak owner] in
+            MainActor.assumeIsolated {
+                guard let self, let owner, owner === self.window, owner.isOnActiveSpace,
+                      self.customMenu == nil else { return }
+                self.chooseCustomSource(kind)
+            }
+        }
+    }
+
+    func chooseCustomSource(_ kind: CustomAppSource.Kind) {
+        guard isActive(.general), let host = window, host.attachedSheet == nil, customPicker == nil else { return }
+        customNotice = nil
+        let panel = NSOpenPanel()
+        panel.title = kind == .app ? "添加应用" : "添加文件夹"
+        panel.prompt = "添加"
+        panel.canChooseFiles = kind == .app
+        panel.canChooseDirectories = kind == .folder
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.resolvesAliases = true
+        panel.treatsFilePackagesAsDirectories = false
+        if kind == .app {
+            panel.allowedContentTypes = [.applicationBundle]
+        } else {
+            panel.message = "只扫描所选文件夹内的应用，不包含子文件夹。"
+        }
+        customPicker = panel
+        presentCustomPicker(panel, host) { [weak self, weak panel, weak host] urls in
+            guard let self, let panel, customPicker === panel, !resolvingCustomSources else { return }
+            guard let host, host === window, host.isVisible, page == .general, !urls.isEmpty else {
+                customPicker = nil
+                return
+            }
+            resolvingCustomSources = true
+            Task { [weak self, weak panel, weak host] in
+                let sources = await Self.resolveSources(urls, kind: kind)
+                guard let self, let panel, customPicker === panel else { return }
+                customPicker = nil
+                resolvingCustomSources = false
+                guard let host, host === window, host.isVisible, page == .general else { return }
+                guard !sources.isEmpty else {
+                    customNotice = kind == .app ? "请选择 .app 应用。" : "请选择文件夹。"
+                    return
+                }
+                var known = Set(customSources.map(\.id))
+                known.formUnion(AppCatalog.roots.map(\.path))
+                let additions = sources.filter { known.insert($0.id).inserted }
+                if additions.isEmpty {
+                    customNotice = "所选项目已在扫描列表中。"
+                } else {
+                    addCustomSources(additions)
+                }
+                customExpanded = !customSources.isEmpty
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak panel] in
+                guard let self, let panel, customPicker === panel else { return }
+                customPicker = nil
+                resolvingCustomSources = false
+                customNotice = "访问所选项目超时，请检查磁盘连接后重试。"
+            }
+        }
+    }
+
+    private nonisolated static func resolveSources(_ urls: [URL], kind: CustomAppSource.Kind) async -> [CustomAppSource] {
+        urls.compactMap { url in
+            guard url.isFileURL else { return nil }
+            let target = url.resolvingSymlinksInPath()
+            guard (target.pathExtension.lowercased() == "app") == (kind == .app) else { return nil }
+            return CustomAppSource(url: target, kind: kind)
+        }
+    }
+
+    func removeCustomItem(_ source: CustomAppSource) {
+        guard isActive(.general), customPicker == nil, customExpanded, customSources.contains(source) else { return }
+        customNotice = nil
+        removeCustomSource(source)
+        if customSources.isEmpty { customExpanded = false }
+    }
+
+    private func closeCustomSources() {
+        customMenu?.cancelTrackingWithoutAnimation()
+        let panel = customPicker
+        customPicker = nil
+        resolvingCustomSources = false
+        if panel?.sheetParent != nil { panel?.cancel(nil) }
+        customExpanded = false
+        customNotice = nil
     }
 
     func restoreIcons() {
@@ -103,30 +250,40 @@ final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
     }
 
     func refresh() {
-        let prior = conflict
         let state = readMonitor()
         let system = readSystem()
         if enabled != state.enabled { enabled = state.enabled }
         if connected != state.connected { connected = state.connected }
         if detection != system { detection = system }
-        if prior != conflict { showGuide = conflict }
+        if !conflict && showGuide { closeGuide() }
+    }
+
+    func closeGuide() {
+        followUp?.cancel()
+        followUp = nil
+        showGuide = false
+        linkFailed = false
     }
 
     func show(guide: Bool, on screen: NSScreen?, stayInSpace: Bool = false) {
         refresh()
         if guide || window == nil {
-            page = .gestures
-            showGuide = guide || conflict
+            page = guide ? .gestures : .general
+            showGuide = guide && conflict
             linkFailed = false
         }
         if window == nil {
             let frame = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
-            let size = NSSize(width: min(716, frame.width - 20), height: min(570, frame.height - 62))
-            var style: NSWindow.StyleMask = [.titled, .closable]
+            let size = NSSize(width: min(750, frame.width - 20), height: min(460, frame.height - 20))
+            var style: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
             if stayInSpace { style.insert(.nonactivatingPanel) }
             let win = PreferencesPanel(contentRect: NSRect(origin: .zero, size: size),
                                        styleMask: style, backing: .buffered, defer: false)
             win.title = "OldPad 设置"
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.isOpaque = false
+            win.backgroundColor = .clear
             win.isReleasedWhenClosed = false
             win.hidesOnDeactivate = false
             win.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -134,6 +291,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
             win.delegate = self
             let hosting = NSHostingView(rootView: SettingsContent(model: self))
             hosting.sizingOptions = []
+            hosting.safeAreaRegions = []
             win.contentView = hosting
             win.setContentSize(size)
             win.setFrameOrigin(NSPoint(x: round(frame.midX - win.frame.width / 2),
@@ -151,16 +309,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
     }
 
     func windowWillClose(_ notification: Notification) {
-        followUp?.cancel()
-        followUp = nil
-        gitHubNotice = nil
+        closeCustomSources()
+        #if canImport(Sparkle)
+        if page == .about { updates.leaveAbout() }
+        #endif
+        closeGuide()
         window = nil
     }
 
     // Keep the guide visible while Settings is in front. Only check temporarily
     // after a jump, never poll while the launcher is idle in the menu bar.
     func openTrackpad() {
-        guard let current = window, current.isVisible, page == .gestures, showGuide else { return }
+        guard let current = window, isActive(.gestures), conflict, showGuide else { return }
         linkFailed = false
         let locations = ["com.apple.Trackpad-Settings.extension?MoreGestures",
                          "com.apple.Trackpad-Settings.extension", "com.apple.preference.trackpad"]
@@ -184,6 +344,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, ObservableObject {
 }
 
 private final class PreferencesPanel: NSPanel {
+    override var canBecomeMain: Bool { true }
+
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -210,10 +372,51 @@ enum OldPadIcon {
     }
 }
 
+// Sample the desktop behind this panel, including in a full-screen Space.
+private struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+// Keep the native pull-down appearance while giving the settings panel access
+// to the menu's tracking lifetime in another application's full-screen Space.
+private struct CustomSourceButton: NSViewRepresentable {
+    let model: SettingsWindow
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.addItem(withTitle: "添加")
+        button.item(at: 0)?.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        button.addItem(withTitle: "添加应用…")
+        button.lastItem?.representedObject = CustomAppSource.Kind.app
+        button.addItem(withTitle: "添加文件夹…")
+        button.lastItem?.representedObject = CustomAppSource.Kind.folder
+        button.menu?.delegate = model
+        button.target = model
+        button.action = #selector(SettingsWindow.didSelectSource(_:))
+        button.setAccessibilityLabel("添加自定义应用或文件夹")
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        button.isEnabled = context.environment.isEnabled
+    }
+}
+
 private struct SettingsContent: View {
     @ObservedObject var model: SettingsWindow
-    @Environment(\.colorScheme) private var colorScheme
-    private var appIcon: NSImage { OldPadIcon.image(for: colorScheme) }
+    private let sourceIcons = IconBank()
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var appIcon: NSImage { OldPadIcon.image(for: scheme) }
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
@@ -222,225 +425,371 @@ private struct SettingsContent: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(model.page.rawValue).font(.title2.bold())
+                VStack(alignment: .leading, spacing: model.page == .general ? 15 : 20) {
+                    Text(model.page.rawValue)
+                        .font(.system(size: 22, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     switch model.page {
+                    case .general: general
                     case .gestures: gestures
-                    case .icons: icons
-                    case .apps: apps
                     case .support: support
                     case .about: about
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(22)
-            }.id(model.page).scrollBounceBehavior(.basedOnSize)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 26).padding(.vertical, 22)
+            }
+            .id(model.page)
+            .scrollBounceBehavior(.basedOnSize)
+            .background {
+                Color(nsColor: .windowBackgroundColor)
+                    .overlay(Color.primary.opacity(scheme == .light ? 0.025 : 0))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var sidebar: some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 8) {
-                Image(nsImage: appIcon).resizable().frame(width: 37, height: 37)
-                Text("OldPad").font(.system(size: 17, weight: .semibold))
-                Spacer()
-            }.padding(.leading, 5).padding(.bottom, 14)
-            ForEach(SettingsWindow.Page.allCases, id: \.self) { item in
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Image(nsImage: appIcon).resizable().frame(width: 54, height: 54)
+                    .accessibilityHidden(true)
+                Text("OldPad").font(.system(size: 19, weight: .semibold))
+            }
+            .padding(.leading, 6).padding(.bottom, 13)
+            sidebarItems
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 14))
+        .padding(.horizontal, 12).padding(.top, 44)
+        .frame(width: 200, alignment: .leading)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background { SidebarMaterial().allowsHitTesting(false) }
+    }
+
+    private var sidebarItems: some View {
+        let pages = SettingsWindow.Page.allCases
+        let rowHeight: CGFloat = 38
+        let spacing: CGFloat = 5
+        let index = pages.firstIndex(of: model.page) ?? 0
+        return VStack(spacing: spacing) {
+            ForEach(pages, id: \.self) { item in
                 let selected = item == model.page
                 Button { model.page = item } label: {
-                    HStack(spacing: 9) {
+                    HStack(spacing: 11) {
                         Image(systemName: item.symbol)
-                            .frame(width: 18)
+                            .font(.system(size: 18)).frame(width: 22)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                         Text(item.rawValue)
+                            .fontWeight(selected ? .semibold : .regular)
+                            .foregroundStyle(selected && contrast == .standard ? Color.accentColor : .primary)
                         Spacer(minLength: 0)
+                        #if canImport(Sparkle)
+                        if item == .about { UpdateBadge(updates: model.updates) }
+                        #endif
                     }
-                    .foregroundStyle(selected ? Color.white : .primary)
-                    .padding(.horizontal, 10).frame(height: 33)
-                    .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 13).frame(height: rowHeight)
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .background(alignment: .top) {
+            selection
+                .frame(height: rowHeight)
+                .offset(y: CGFloat(index) * (rowHeight + spacing))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: model.page)
+    }
+
+    @ViewBuilder private var selection: some View {
+        if #available(macOS 26, *), !reduceTransparency, contrast == .standard {
+            Capsule().fill(Color.accentColor.opacity(0.08))
+                .glassEffect(.regular, in: Capsule())
+        } else {
+            Capsule().fill(Color.accentColor.opacity(scheme == .dark ? 0.25 : 0.14))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.08)))
+        }
+    }
+
+    @ViewBuilder private var general: some View {
+        group("图标显示") {
+            ForEach(LauncherIcon.allCases, id: \.self) { icon in
+                if icon == .menuBar { Divider() }
+                settingToggle(icon.title, isOn: Binding(
+                    get: { model.visibleIcons.contains(icon) },
+                    set: { model.setIcon(icon, visible: $0) }
+                )).help(icon.detail)
+                if model.failedIcons.contains(icon) {
+                    hint("暂时无法更改图标显示，请重试。")
+                }
+            }
+            if model.visibleIcons.isEmpty {
+                hint("两个图标均已隐藏。可在访达中打开 OldPad，再按 ⌘ , 进入设置。")
+            }
+        }
+        group("应用管理") {
+            HStack {
+                Text("隐藏的应用")
+                Spacer()
+                Button("管理…", action: model.manageHidden)
+                    .accessibilityLabel("管理隐藏的应用")
+                    .disabled(!model.hasHiddenApps)
+                    .help(model.hasHiddenApps ? "查看或恢复隐藏的应用" : "没有隐藏的应用")
+            }.frame(minHeight: 40)
+            Divider()
+            HStack {
+                Text("应用列表")
+                Spacer()
+                Button(model.scanning ? "扫描中…" : "重新扫描", action: model.scan)
+                    .accessibilityLabel(model.scanning ? "扫描中" : "重新扫描应用")
+                    .disabled(model.scanning)
+            }.frame(minHeight: 40)
+            Divider()
+            customSources
+        }
+        #if canImport(Sparkle)
+        group("软件更新") {
+            AutomaticUpdateSetting(updates: model.updates)
+        }
+        #endif
+    }
+
+    @ViewBuilder private var customSources: some View {
+        let count = model.customSources.count
+        let unavailable = model.customSources.filter { model.customIssues[$0.id] != nil }.count
+        HStack {
+            if count == 0 {
+                Text("自定义应用")
+            } else {
+                Button { model.customExpanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(model.customExpanded ? 90 : 0))
+                        Text("自定义应用（\(count)）")
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(model.customExpanded ? "已展开" : "已收起")
+                if unavailable > 0 && !model.customExpanded {
+                    Label {
+                        Text("\(unavailable) 项不可用").foregroundStyle(.secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.callout)
+                }
             }
             Spacer()
+            if model.resolvingCustomSources { ProgressView().controlSize(.small) }
+            CustomSourceButton(model: model)
+                .fixedSize()
+                .disabled(model.customSourceBusy)
         }
-        .padding(.horizontal, 12).padding(.vertical, 20)
-        .frame(width: 171).background(.thinMaterial)
+        .frame(minHeight: 40)
+        if let message = model.customSourceError ?? model.customNotice { hint(message) }
+        if model.customExpanded {
+            VStack(spacing: 0) {
+                ForEach(model.customSources) { source in
+                    Divider()
+                    CustomSourceRow(source: source, issue: model.customIssues[source.id], icons: sourceIcons) {
+                        model.removeCustomItem(source)
+                    }
+                }
+            }
+            .disabled(model.customSourceBusy)
+            .onDisappear { sourceIcons.stop(clear: true) }
+        }
     }
 
     @ViewBuilder private var gestures: some View {
-        box {
+        group("快捷键") {
             HStack {
                 Text("打开或收起启动台")
                 Spacer()
                 Text(model.shortcut.isEmpty ? "快捷键已被占用" : model.shortcut)
-                    .padding(.vertical, 3).padding(.horizontal, 9)
-                    .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 5))
-            }
+                    .padding(.vertical, 4).padding(.horizontal, 10)
+                    .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
+            }.frame(minHeight: 44)
+        }
+        group("触控板") {
             ForEach(PinchGesture.allCases, id: \.self) { gesture in
-                Divider()
-                Toggle(isOn: Binding(
+                if gesture == .five { Divider() }
+                settingToggle(gesture.title, isOn: Binding(
                     get: { model.enabled.contains(gesture) },
                     set: { model.setMonitor(gesture, $0) }
-                )) {
-                    HStack {
-                        description(gesture.title, "捏合打开，张开收起。")
-                        Spacer()
-                    }
-                }
-                .toggleStyle(.switch)
-                .accessibilityLabel(gesture.title)
+                )).help("捏合打开，张开收起。")
             }
-        }
-        box {
-            HStack {
-                Image(systemName: status.icon).foregroundStyle(status.color)
-                Text(status.label).fontWeight(.semibold)
-                Spacer()
-                if model.needsConnection {
-                    Button("重试连接", action: model.retryMonitor)
-                } else {
-                    Button(model.showGuide ? "收起指引" : "查看指引") { model.showGuide.toggle() }
-                        .buttonStyle(.link)
-                }
-            }
-            if model.showGuide && !model.needsConnection {
+            if model.needsConnection {
                 Divider()
-                GestureGuide(detection: model.detection, openSettings: model.openTrackpad)
-                if model.linkFailed {
-                    Text("无法打开系统设置，请手动前往「触控板」→「更多手势」。")
-                        .foregroundStyle(.secondary).font(.callout)
-                }
+                HStack {
+                    Label("未连接触控板", systemImage: "trackpad").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重试连接", action: model.retryMonitor)
+                }.frame(minHeight: 44)
             }
         }
-        if model.enabled.contains(.four) && model.connected && model.detection.spread == true {
-            Text("四指张开也会触发系统的「显示桌面」。可按使用习惯保留。")
-                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 3)
-        }
-    }
-
-    private var status: (icon: String, label: String, color: Color) {
-        if model.needsConnection { return ("trackpad", "未连接触控板", .secondary) }
-        guard model.enabled.contains(.four) else { return ("hand.raised", "OldPad 四指捏合已关闭", .secondary) }
-        switch model.detection.pinch {
-        case true: return ("exclamationmark.triangle.fill", "四指捏合与系统手势冲突", .orange)
-        case false: return ("checkmark.circle.fill", "未检测到四指捏合冲突", .green)
-        default: return ("questionmark.circle", "请检查系统的四指捏合设置", .secondary)
-        }
-    }
-
-    @ViewBuilder private var icons: some View {
-        box {
-            ForEach(LauncherIcon.allCases, id: \.self) { icon in
-                if icon == .menuBar { Divider() }
-                Toggle(isOn: Binding(
-                    get: { model.visibleIcons.contains(icon) },
-                    set: { model.setIcon(icon, visible: $0) }
-                )) {
-                    HStack {
-                        description(icon.title, icon.detail)
-                        Spacer()
+        if model.conflict {
+            group {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("四指捏合与系统手势冲突").fontWeight(.medium)
+                    Spacer()
+                    Button(model.showGuide ? "收起指引" : "查看指引") {
+                        if model.showGuide { model.closeGuide() } else { model.showGuide = true }
                     }
-                }
-                .toggleStyle(.switch)
-                .accessibilityLabel(icon.title)
-                if model.failedIcons.contains(icon) {
-                    Text("暂时无法更改图标显示，请重试。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-        }
-        if model.visibleIcons.isEmpty {
-            Text("两个图标均已隐藏。可在访达中打开 OldPad，再按 ⌘ , 进入设置。")
-                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 3)
-        }
-    }
-
-    @ViewBuilder private var apps: some View {
-        box {
-            HStack {
-                description("隐藏的应用", model.hasHiddenApps ? "查看已隐藏的应用，或将它们恢复到启动台。" : "没有隐藏的应用。")
-                Spacer()
-                Button("管理隐藏的应用", action: model.manageHidden).disabled(!model.hasHiddenApps)
-            }
-            Divider()
-            HStack {
-                description("应用列表", "安装或卸载应用后，可以手动刷新列表。")
-                Spacer()
-                Button(model.scanning ? "扫描中…" : "重新扫描应用", action: model.scan).disabled(model.scanning)
-            }
-        }
-    }
-
-    private var support: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("意见反馈").font(.headline)
-                box {
-                    gitHubRow("提交反馈")
+                }.frame(minHeight: 44)
+                if model.showGuide {
                     Divider()
-                    HStack {
-                        Text("联系方式")
-                        Spacer()
-                        Text("待添加").foregroundStyle(.secondary)
+                    GestureGuide(detection: model.detection, openSettings: model.openTrackpad)
+                        .padding(.vertical, 14)
+                    if model.linkFailed {
+                        hint("无法打开系统设置，请手动前往「触控板」→「更多手势」。")
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("支持作者").font(.headline)
-                Text("OldPad 永久免费、永久开源。\n如果你也喜欢的话，欢迎在 GitHub 上为项目加星。")
-                    .font(.callout).foregroundStyle(.secondary).lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                box { gitHubRow("为项目加星") }
-                if let notice = model.gitHubNotice {
-                    Text("GitHub 仓库尚未创建")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .task(id: notice) {
-                            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                            if model.gitHubNotice == notice { model.gitHubNotice = nil }
-                        }
-                }
-            }
         }
-        .padding(.top, 6)
-        .onDisappear { model.gitHubNotice = nil }
     }
 
-    private func gitHubRow(_ action: String) -> some View {
-        Button { model.gitHubNotice = UUID() } label: {
-            HStack {
-                Text("GitHub")
-                Spacer()
-                Text(action).foregroundStyle(Color(nsColor: .linkColor))
-            }
-            .contentShape(Rectangle().inset(by: -10))
+    @ViewBuilder private var support: some View {
+        group("意见反馈") {
+            GitHubRow(title: "提交反馈", path: "/issues")
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("GitHub 仓库尚未创建")
+        group("支持作者") {
+            GitHubRow(title: "为项目加星", path: "")
+        }
+        Text("OldPad 永久免费、完全开源。感谢你的使用与支持。")
+            .font(.callout).foregroundStyle(.secondary)
     }
 
     private var about: some View {
-        VStack(spacing: 10) {
-            Image(nsImage: appIcon).resizable().frame(width: 100, height: 100)
+        VStack(spacing: 8) {
+            Image(nsImage: appIcon).resizable().frame(width: 82, height: 82)
             Text("OldPad").font(.title.bold())
             Text("版本 " + version).foregroundStyle(.secondary)
-            Text("全屏应用启动台").padding(.top, 10)
-        }.frame(maxWidth: .infinity).padding(.top, 40)
+            Text("全屏应用启动台")
+            #if canImport(Sparkle)
+            group { UpdateView(updates: model.updates).padding(.vertical, 15) }
+                .padding(.top, 12)
+            #endif
+        }.frame(maxWidth: .infinity)
     }
 
-    private func description(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-            Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private func settingToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack { Text(title); Spacer() }
+        }
+        .toggleStyle(.switch)
+        .accessibilityLabel(title)
+        .frame(minHeight: 40)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 10)
+    }
+
+    private func group<Content: View>(_ title: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let title {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary).padding(.leading, 3)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    shape.fill(scheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.84))
+                        .shadow(color: .black.opacity(0.035), radius: 4, y: 1)
+                        .overlay(shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.40 : 0.04)))
+                }
+                .buttonBorderShape(.capsule)
         }
     }
+}
 
-    private func box<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).background(.background, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.10), lineWidth: 1))
+private struct CustomSourceRow: View {
+    let source: CustomAppSource
+    let issue: String?
+    let icons: IconBank
+    let remove: () -> Void
+    @State private var icon: CGImage?
+
+    var body: some View {
+        let name = (source.kind == .app ? source.url.deletingPathExtension() : source.url).lastPathComponent
+        HStack(spacing: 10) {
+            Group {
+                if let icon, issue == nil {
+                    Image(decorative: icon, scale: 2).resizable()
+                } else {
+                    Image(systemName: source.kind == .app ? "app.dashed" : "folder.fill")
+                        .font(.system(size: 22)).foregroundStyle(issue == nil ? Color.accentColor : .secondary)
+                }
+            }
+            .frame(width: 28, height: 28).accessibilityHidden(true)
+            .task(id: issue) {
+                guard issue == nil, source.kind == .app else { return }
+                icons.request(source.url, priority: false) { icon = $0 }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name).lineLimit(1)
+                Text(verbatim: (source.url.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }.help(source.url.path)
+            Spacer(minLength: 0)
+            if let issue {
+                Label {
+                    Text("不可用").foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .font(.callout).fixedSize().help(issue).accessibilityHint(issue)
+            }
+            Button(action: remove) {
+                Image(systemName: "minus").frame(width: 22, height: 22).contentShape(Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("移除“\(name)”")
+            .help("仅从自定义应用中移除，保留磁盘上的文件。")
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+private struct GitHubRow: View {
+    let title: String
+    let path: String
+    @Environment(\.openURL) private var openURL
+    @State private var failed = false
+
+    var body: some View {
+        Button {
+            let url = URL(string: "https://github.com/ChosenOn1/OldPad" + path)!
+            openURL(url) { accepted in failed = !accepted }
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Label("GitHub", systemImage: "arrow.up.right")
+                    .labelStyle(.titleAndIcon).foregroundStyle(.tint)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        if failed {
+            Text("无法打开 GitHub，请检查默认浏览器设置。")
+                .font(.callout).foregroundStyle(.secondary).padding(.bottom, 10)
+        }
     }
 }

@@ -75,7 +75,7 @@ final class GroupLauncher {
         var seen = Set<AppID>(), paths = Set<String>()
         var plan = Plan()
         for app in apps where !app.isHidden && seen.insert(app.appID).inserted {
-            let path = app.url.resolvingSymlinksInPath().path
+            let path = app.isCustom ? app.url.path : app.url.resolvingSymlinksInPath().path
             guard paths.insert(path).inserted else { continue }
             if running.contains(path) { plan.running += 1 }
             else if reservations[app.appID] != nil { plan.pending += 1 }
@@ -114,11 +114,22 @@ final class GroupLauncher {
         }
         // The panel can reopen and an icon can be hidden or removed between ticks.
         guard isCurrent(app) else { return finish(true) }
-        if runningPaths().contains(app.url.resolvingSymlinksInPath().path) { return finish(true) }
+        let path = app.isCustom ? app.url.path : app.url.resolvingSymlinksInPath().path
+        if runningPaths().contains(path) { return finish(true) }
         guard available(app) else { return finish(false) }
         let activate = !batch.activated
         batch.activated = true
         schedule(30) { finish(false) }
+        if app.isCustom {
+            Task { [weak self, weak batch] in
+                let valid = await Task.detached { AppCatalog.isCurrentCustomApp(app) }.value
+                guard let self, let batch, reservations[app.appID] === batch else { return }
+                guard isCurrent(app) else { return finish(true) }
+                guard valid else { return finish(false) }
+                open(app, activate, finish)
+            }
+            return
+        }
         open(app, activate, finish)
     }
 

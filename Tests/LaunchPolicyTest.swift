@@ -1,6 +1,16 @@
 import AppKit
 import Carbon.HIToolbox
 
+private final class RelaunchDefaults: UserDefaults {
+    var values = [String: Any]()
+    var readOnly = false
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) {
+        if !readOnly { values.removeValue(forKey: key) }
+    }
+}
+
 @main
 enum LaunchPolicyTest {
     private static func event(_ id: AEEventID = kAEOpenApplication, reason: OSType? = nil,
@@ -43,7 +53,38 @@ enum LaunchPolicyTest {
         precondition(LaunchPolicy.isBackgroundEvent(event(kAEReopenApplication, reason: keyAELaunchedAsLogInItem)))
         precondition(!LaunchPolicy.isBackgroundEvent(nil))
         print("Manual launch, login, service, restoration, update, recovery and reopen checks passed")
+        checkUpdateRelaunch()
         await checkBlockedLaunch(visible: CommandLine.arguments.contains("--show-launch-block"))
+    }
+
+    private static func checkUpdateRelaunch() {
+        let prefs = RelaunchDefaults()
+        let date = Date()
+        func record() {
+            UpdateRelaunch.record(build: "13", defaults: prefs, path: "/Test/OldPad.app", now: date)
+        }
+        func consume(_ build: String? = "13", path: String = "/Test/OldPad.app",
+                     age: TimeInterval = 1) -> Bool {
+            UpdateRelaunch.consume(defaults: prefs, build: build, path: path, now: date.addingTimeInterval(age))
+        }
+
+        precondition(!consume(), "a version change alone must not suppress manual launch")
+        record()
+        precondition(consume() && !consume(), "silent once on the expected build and path")
+        for build in ["12", "14", nil] {
+            record()
+            precondition(!consume(build) && !consume(), "retire even on a failed update")
+        }
+        record()
+        precondition(!consume(path: "/Copy/OldPad.app") && !consume())
+        for age in [-1.0, 30, 3600] {
+            record()
+            precondition(!consume(age: age) && !consume())
+        }
+        record()
+        prefs.readOnly = true
+        precondition(!consume(), "a request that cannot be consumed must not suppress launch")
+        print("Update relaunch, one-shot consumption, failed installation, path and expiry checks passed")
     }
 
     @MainActor

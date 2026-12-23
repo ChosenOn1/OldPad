@@ -24,6 +24,30 @@ enum LaunchPolicy {
     }
 }
 
+// Sparkle reopens the bundle through NSWorkspace without launch arguments.
+// Record only on termination for a confirmed install-and-relaunch request.
+enum UpdateRelaunch {
+    private static let key = "OldPad.updateRelaunch"
+
+    static func record(build: String, defaults: UserDefaults = .standard,
+                       path: String = Bundle.main.bundlePath, now: Date = Date()) {
+        defaults.set(["build": build, "path": path, "date": now], forKey: key)
+    }
+
+    static func consume(defaults: UserDefaults = .standard,
+                        build: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                        path: String = Bundle.main.bundlePath, now: Date = Date()) -> Bool {
+        // Even a failed update or a different copy must retire the request.
+        guard let value = defaults.object(forKey: key) else { return false }
+        defaults.removeObject(forKey: key)
+        guard defaults.object(forKey: key) == nil, let request = value as? [String: Any],
+              let build, let number = Int(build), number > 0,
+              request["build"] as? String == build, request["path"] as? String == path,
+              let date = request["date"] as? Date else { return false }
+        return (0..<30).contains(now.timeIntervalSince(date))
+    }
+}
+
 // Shown before the launcher or its input monitors exist. A reopen request
 // brings back this same panel, never a second window or a usable launcher.
 @MainActor

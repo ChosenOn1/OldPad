@@ -4,7 +4,7 @@
 
 ## 构建
 
-在安装完整 Xcode 的 Apple 芯片 Mac 上，从项目根目录运行命令。部署目标为 macOS 14，构建脚本使用 Swift 5 语言模式和 arm64 架构。
+在安装完整 Xcode 的 Apple 芯片 Mac 上，从项目根目录运行命令。部署目标为 macOS 14，构建脚本使用 Swift 5 语言模式和 arm64 架构。首次构建通过 Swift Package Manager 获取锁定的 Sparkle 版本。打包及发布流程见[更新包与发布](Releases.md)。
 
 ```sh
 ./build.sh
@@ -78,10 +78,21 @@ open -g "$PWD/outputs/OldPad.app" --args --background
 | --- | --- | --- |
 | 用户首次或再次手动打开 | 无 | 是 |
 | 后台启动 | `--background` | 否 |
-| 自动或手动更新完成后，由更新器立即重启 | `--after-update` | 否 |
+| 更新完成后，由更新器立即重启 | Sparkle 一次性标记或 `--after-update` | 否 |
 | 异常退出后，由恢复程序自动重启 | `--recovery` | 否 |
 
-更新和异常恢复参数是调用约定。当前版本没有内置更新器或崩溃重启服务。接入时需由重启方传参或提供等效的单次启动信号。若只安装更新并等待用户自行打开，不应设置后台标记。
+Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控制器](../OldPad/Updater.swift)在确认安装并立即重启后，仅在退出时记录目标构建。下一次启动消费标记，应用路径与目标构建都匹配且不足 30 秒时保持静默。重开请求独立处理。异常恢复参数仍为预留约定。
+
+## 更新验证
+
+先按[发布指南](Releases.md)准备匹配版本的 Sparkle 命令行工具，并构建 Release。在本机运行 `python3 Tests/test-update.py`。该脚本使用独立标识、临时密钥、回环服务器和单独的测试入口，实际调用更新控制器与 Sparkle 安装器。检查同版本、缺少发布、无效签名、取消、跳过、安装重启和测试偏好保留。测试不访问正式签名密钥，也不替换日常应用。
+
+使用带完整设置界面的独立测试包补查以下路径。
+
+- 「通用 → 软件更新」中的「自动更新」默认开启。确认后台下载和验证不会打断搜索或收起启动台。更新就绪后，收起面板不应触发安装。分别验证正常退出时安装、在「关于」立即安装并重启和跳过此版本。
+- 在发现新版本前关闭「自动更新」，核对重启后仍关闭，后台照常检查清单，但不自动下载。确认「关于」仍可手动检查、下载和安装。
+- 分别在后台下载时和准备就绪后关闭「自动更新」，核对自动安装已撤销。若下载仍在进行，等准备完成后检查取消结果。在隔离包中验证正常退出后再次打开时仍为原版本，手动更新仍可用。
+- 两种状态下都要检查「关于」旁的圆点、切换页面和关窗后的行为。启动台不得显示更新文字或弹窗，也不应收到系统通知。
 
 ## 代码入口
 
@@ -89,6 +100,7 @@ open -g "$PWD/outputs/OldPad.app" --args --background
 | --- | --- |
 | 生命周期、菜单栏、快捷键与手势 | [App.swift](../OldPad/App.swift)、[PinchMonitor.swift](../OldPad/PinchMonitor.swift) |
 | 设置与手势冲突指引 | [SettingsWindow.swift](../OldPad/SettingsWindow.swift)、[GestureDetection.swift](../OldPad/GestureDetection.swift)、[GestureBanner.swift](../OldPad/GestureBanner.swift)、[GestureGuide.swift](../OldPad/GestureGuide.swift) |
+| 更新设置、后台检查与安装 | [UpdateView.swift](../OldPad/UpdateView.swift)、[Updater.swift](../OldPad/Updater.swift)、[LaunchPolicy.swift](../OldPad/LaunchPolicy.swift) |
 | 扫描、搜索与图标缓存 | [AppCatalog.swift](../OldPad/AppCatalog.swift)、[Artwork.swift](../OldPad/Artwork.swift) |
 | 布局存储和分组 | [Collections.swift](../OldPad/Collections.swift)、[LargeFolder.swift](../OldPad/LargeFolder.swift)、[FolderInteraction.swift](../OldPad/FolderInteraction.swift) |
 | 页面、翻页与缩略图 | [Geometry.swift](../OldPad/Geometry.swift)、[Paging.swift](../OldPad/Paging.swift)、[MetalPaging.swift](../OldPad/MetalPaging.swift)、[PageThumbnails.swift](../OldPad/PageThumbnails.swift) |
@@ -136,13 +148,19 @@ open -g "$PWD/outputs/OldPad.app" --args --background
 .build/OldPadQA --settings --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 ```
 
-从启动台「…」和 ⌘ , 打开设置，确认窗口不会被全屏面板遮挡。开启菜单栏图标后，右击九宫格也能打开设置。两个菜单都不直接列出捏合开关。
+验证自定义应用的添加菜单时，单独运行以下用例。它会让[独立测试应用](../Tests/FullScreenHost.swift)进入系统全屏，从启动台按 ⌘ , 打开设置，再检查两行菜单的点击区域、应用和文件夹选择器的焦点以及取消后的状态。测试结束后自动退出全屏，不添加任何扫描来源。外接屏使用 `--external`。
 
-在「程序坞与菜单栏」检查两个开关的四种组合。默认显示程序坞图标，隐藏菜单栏图标。核对修改即时生效、设置窗口仍可操作、重启后保留选择。两项都关闭时，从访达再次打开 OldPad，确认仍能通过启动台进入设置。
+```sh
+.build/OldPadQA --internal --fullscreen-menu --no-capture -ShowInDock YES -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
+从启动台「…」和 ⌘ , 打开设置，确认窗口不会被全屏面板遮挡。开启菜单栏图标后，右击九宫格也能打开设置。两个菜单都不直接列出捏合开关。新建设置窗口默认进入「通用」，依次检查「快捷键与手势」「反馈与支持」「关于」。在浅色和深色外观下检查侧栏选中态、分组、按钮、开关、禁用状态和文字对比度。
+
+在「通用 → 图标显示」检查两个开关的四种组合。默认显示程序坞图标，隐藏菜单栏图标。核对修改即时生效、设置窗口仍可操作、重启后保留选择。两项都关闭时，从访达再次打开 OldPad，确认仍能通过启动台进入设置。在「通用 → 应用管理」核对隐藏应用管理和重新扫描入口。
 
 实机检查时，使用不带手势禁用参数的测试实例。确认首次安装时两个开关均开启，升级时保留四指设置。分别测试仅四指、仅五指、两项全开和全关，检查启用的手势能捏合打开、张开收起，重启后各自保留选择。
 
-模拟四指捏合冲突，只开启五指时不应提醒。开启四指后，确认「如何解决」能打开指引。点「×」后重开面板，提醒应保持隐藏。退出并重启测试程序后，同样的冲突应再次触发提醒。核对图示与当前系统开关的名称和位置，检查从系统设置返回后的状态。无需更改系统手势。
+模拟四指捏合冲突，确认「快捷键与手势」显示冲突行，点击「查看指引」再展开。启动台的「如何解决」可直接打开指引。点「×」后重开面板，提醒应保持隐藏。退出并重启测试程序后，同样的冲突应再次触发提醒。从系统设置返回后，确认已解除的冲突行和指引一起消失。仅开启五指、无冲突或系统状态不明时均不显示冲突行。开启手势但未连接触控板时仍可重试连接。无需更改系统手势。
 
 ### 常用单项检查
 

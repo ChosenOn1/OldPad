@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BB0000000000000000000041 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = DC0000000000000000000001 /* Sparkle */; };
+		BB0000000000000000000042 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000042 /* Updater.swift */; };
+		BB0000000000000000000043 /* UpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000043 /* UpdateView.swift */; };
 		BB0000000000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000001 /* App.swift */; };
 		BB00000000000000000000F0 /* LayoutStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000F0 /* LayoutStorage.swift */; };
 		BB0000000000000000000015 /* LaunchPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000015 /* LaunchPolicy.swift */; };
@@ -16,6 +19,7 @@
 		BB0000000000000000000018 /* GestureGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000018 /* GestureGuide.swift */; };
 		BB0000000000000000000019 /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000019 /* SettingsWindow.swift */; };
 		BB0000000000000000000002 /* AppCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000002 /* AppCatalog.swift */; };
+		BB0000000000000000000045 /* AppSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000045 /* AppSources.swift */; };
 		BB0000000000000000000003 /* Artwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000003 /* Artwork.swift */; };
 		BB0000000000000000000004 /* Geometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004 /* Geometry.swift */; };
 		BB000000000000000000000A /* MetalPaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000A /* MetalPaging.swift */; };
@@ -35,9 +39,12 @@
 		BB0000000000000000000008 /* OldPad.icns in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000008 /* OldPad.icns */; };
 		BB000000000000000000001A /* Assets.car in Resources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000001A /* Assets.car */; };
 		BB000000000000000000001B /* OldPadDark.png in Resources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000001B /* OldPadDark.png */; };
+		BB0000000000000000000044 /* Sparkle-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000044 /* Sparkle-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AA0000000000000000000042 /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
+		AA0000000000000000000043 /* UpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateView.swift; sourceTree = "<group>"; };
 		AA00000000000000000000F0 /* LayoutStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutStorage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000015 /* LaunchPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchPolicy.swift; sourceTree = "<group>"; };
 		AA0000000000000000000040 /* GroupLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupLauncher.swift; sourceTree = "<group>"; };
@@ -47,6 +54,7 @@
 		AA0000000000000000000019 /* SettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindow.swift; sourceTree = "<group>"; };
 		AA0000000000000000000001 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		AA0000000000000000000002 /* AppCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCatalog.swift; sourceTree = "<group>"; };
+		AA0000000000000000000045 /* AppSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSources.swift; sourceTree = "<group>"; };
 		AA0000000000000000000003 /* Artwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artwork.swift; sourceTree = "<group>"; };
 		AA0000000000000000000004 /* Geometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Geometry.swift; sourceTree = "<group>"; };
 		AA000000000000000000000A /* MetalPaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPaging.swift; sourceTree = "<group>"; };
@@ -68,6 +76,7 @@
 		AA000000000000000000001B /* OldPadDark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = OldPadDark.png; path = OldPad.icon/Assets/OldPadDark.png; sourceTree = "<group>"; };
 		AA000000000000000000001C /* OldPad.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = OldPad.icon; sourceTree = "<group>"; };
 		AA0000000000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA0000000000000000000044 /* Sparkle-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Sparkle-LICENSE.txt"; sourceTree = "<group>"; };
 		AC0000000000000000000001 /* OldPad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OldPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -76,6 +85,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB0000000000000000000041 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -102,7 +112,10 @@
 				AA0000000000000000000017 /* GestureDetection.swift */,
 				AA0000000000000000000018 /* GestureGuide.swift */,
 				AA0000000000000000000019 /* SettingsWindow.swift */,
+				AA0000000000000000000042 /* Updater.swift */,
+				AA0000000000000000000043 /* UpdateView.swift */,
 				AA0000000000000000000002 /* AppCatalog.swift */,
+				AA0000000000000000000045 /* AppSources.swift */,
 				AA0000000000000000000003 /* Artwork.swift */,
 				AA0000000000000000000004 /* Geometry.swift */,
 				AA000000000000000000000A /* MetalPaging.swift */,
@@ -127,6 +140,7 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000009 /* Info.plist */,
+				AA0000000000000000000044 /* Sparkle-LICENSE.txt */,
 				AA0000000000000000000008 /* OldPad.icns */,
 				AA000000000000000000001C /* OldPad.icon */,
 				AA000000000000000000001A /* Assets.car */,
@@ -159,6 +173,9 @@
 			dependencies = (
 			);
 			name = OldPad;
+			packageProductDependencies = (
+				DC0000000000000000000001 /* Sparkle */,
+			);
 			productName = OldPad;
 			productReference = AC0000000000000000000001 /* OldPad.app */;
 			productType = "com.apple.product-type.application";
@@ -183,6 +200,9 @@
 				Base,
 			);
 			mainGroup = C10000000000000000000001;
+			packageReferences = (
+				DB0000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			productRefGroup = C40000000000000000000001 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -198,6 +218,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB0000000000000000000008 /* OldPad.icns in Resources */,
+				BB0000000000000000000044 /* Sparkle-LICENSE.txt in Resources */,
 				BB000000000000000000001A /* Assets.car in Resources */,
 				BB000000000000000000001B /* OldPadDark.png in Resources */,
 			);
@@ -218,7 +239,10 @@
 				BB0000000000000000000017 /* GestureDetection.swift in Sources */,
 				BB0000000000000000000018 /* GestureGuide.swift in Sources */,
 				BB0000000000000000000019 /* SettingsWindow.swift in Sources */,
+				BB0000000000000000000042 /* Updater.swift in Sources */,
+				BB0000000000000000000043 /* UpdateView.swift in Sources */,
 				BB0000000000000000000002 /* AppCatalog.swift in Sources */,
+				BB0000000000000000000045 /* AppSources.swift in Sources */,
 				BB0000000000000000000003 /* Artwork.swift in Sources */,
 				BB0000000000000000000004 /* Geometry.swift in Sources */,
 				BB000000000000000000000A /* MetalPaging.swift in Sources */,
@@ -277,12 +301,12 @@
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = local.lightpad.launcher;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -293,12 +317,12 @@
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = local.lightpad.launcher;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -326,6 +350,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		DB0000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.11.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DC0000000000000000000001 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DB0000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = D20000000000000000000001 /* Project object */;
 }

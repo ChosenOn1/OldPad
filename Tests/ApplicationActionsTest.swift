@@ -55,6 +55,7 @@ struct ApplicationActionsTest {
             failures.removeAll()
         }
         let blocked = try [
+            AppEntry(url: app.url, name: "Custom", bundleID: app.bundleID, isCustom: true),
             fixture("ApplicationsElsewhere/Test.app"),
             fixture("System/Applications/Test.app"),
             fixture("Applications/Test.bundle"),

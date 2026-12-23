@@ -3,11 +3,20 @@ import QuartzCore
 
 extension AppFolder {
     var preview: ArraySlice<AppEntry> { apps.prefix(9) }
+    fileprivate var previewBeforeAppend: GridIconKey { .folder(id, preview.dropLast().map(\.url)) }
 }
 
 /// One bitmap per visible tile, shared by the AppKit grid and its Metal snapshot.
 @MainActor
 enum FolderArtwork {
+    // Top-left coordinates, shared by the preview and the drop animation.
+    static func memberFrame(_ index: Int, in bounds: CGRect) -> CGRect {
+        let unit = bounds.width / 228
+        return CGRect(x: bounds.minX + CGFloat(39 + 52 * (index % 3)) * unit,
+                      y: bounds.minY + CGFloat(39 + 52 * (index / 3)) * unit,
+                      width: 46 * unit, height: 46 * unit)
+    }
+
     // The artwork includes transparent padding outside the rounded plate.
     static func plate(in bounds: CGRect) -> CGPath {
         let unit = bounds.width / 228
@@ -15,24 +24,52 @@ enum FolderArtwork {
         return CGPath(roundedRect: rect, cornerWidth: 42 * unit, cornerHeight: 42 * unit, transform: nil)
     }
 
-    static func request(_ folder: AppFolder, icons: IconBank, priority: Bool, reusing artwork: GridArtwork,
-                        ready: @escaping (CGImage) -> Void) {
-        let members = folder.preview
+    private static func makeCanvas(previous: CGImage?) -> CGContext? {
         guard let canvas = CGContext(data: nil, width: 228, height: 228, bitsPerComponent: 8,
                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        canvas.addPath(plate(in: CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)))
-        canvas.setFillColor(gray: 1, alpha: 0.16)
-        canvas.setStrokeColor(gray: 1, alpha: 0.30)
-        canvas.setLineWidth(2)
-        canvas.drawPath(using: .fillStroke)
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
+        if let previous {
+            canvas.draw(previous, in: bounds)
+        } else {
+            canvas.addPath(plate(in: bounds))
+            canvas.setFillColor(gray: 1, alpha: 0.16)
+            canvas.setStrokeColor(gray: 1, alpha: 0.30)
+            canvas.setLineWidth(2)
+            canvas.drawPath(using: .fillStroke)
+        }
         canvas.interpolationQuality = .high
+        return canvas
+    }
+
+    private static func drawMember(_ image: CGImage, at index: Int, on canvas: CGContext) {
+        let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
+        var frame = memberFrame(index, in: bounds)
+        frame.origin.y = bounds.maxY - frame.maxY
+        canvas.draw(image, in: frame)
+    }
+
+    // A new pair has no previous folder bitmap. Show only the stationary
+    // member until the floating icon reaches the second slot.
+    static func beforeAppend(_ folder: AppFolder, reusing artwork: GridArtwork) -> CGImage? {
+        if let previous = artwork[folder.previewBeforeAppend] { return previous }
+        guard folder.apps.count == 2, let first = artwork[.app(folder.apps[0].url)],
+              let canvas = makeCanvas(previous: nil) else { return nil }
+        drawMember(first, at: 0, on: canvas)
+        return canvas.makeImage()
+    }
+
+    static func request(_ folder: AppFolder, icons: IconBank, priority: Bool, reusing artwork: GridArtwork,
+                        ready: @escaping (CGImage) -> Void) {
+        // The previous composite can outlive the individual icons in the cache.
+        let previous = artwork[folder.previewBeforeAppend]
+        guard let canvas = makeCanvas(previous: previous) else { return }
+        let members = previous == nil ? folder.preview : folder.preview.suffix(1)
         var remaining = members.count
-        for (index, app) in members.enumerated() {
+        for index in members.indices {
+            let app = members[index]
             let draw: (CGImage) -> Void = { image in
-                let x = 39 + 52 * (index % 3)
-                let y = 39 + 52 * (2 - index / 3)
-                canvas.draw(image, in: CGRect(x: x, y: y, width: 46, height: 46))
+                drawMember(image, at: index, on: canvas)
                 remaining -= 1
                 if remaining == 0, let result = canvas.makeImage() { ready(result) }
             }
@@ -106,6 +143,7 @@ private final class IconDrag {
     var insertionPoint: CGPoint?
     var hover: DispatchWorkItem?
     var hoverFrame = CGRect.zero
+    var threeFingerSource: ThreeFingerSource?
     let ring = TopView()
 
     init(source: Tile, startPage: Int, folder: UUID?, hiddenPanel: FolderPanel?, rootIndex: Int?, search: String?,
@@ -274,8 +312,10 @@ final class FolderController: NSObject {
 
     private func wire(_ grid: PageDeck) {
         grid.onContext = { [weak self] tile, event in self?.surface.appMenu.open(tile, event: event) }
-        grid.hasThreeFingerContact = { [weak self] in self?.surface.hasThreeFingerContact() ?? false }
-        grid.onLift = { [weak self] tile, point in self?.lift(tile, at: point) ?? false }
+        grid.dragContact = { [weak self] in self?.surface.activeDragContact() }
+        grid.onLift = { [weak self] tile, point, source in
+            self?.lift(tile, at: point, threeFingerSource: source) ?? false
+        }
     }
 
     private func layoutArtwork(_ session: IconDrag? = nil) -> GridArtwork {
@@ -538,7 +578,7 @@ final class FolderController: NSObject {
         }
     }
 
-    private func lift(_ tile: Tile, at location: CGPoint) -> Bool {
+    private func lift(_ tile: Tile, at location: CGPoint, threeFingerSource: ThreeFingerSource?) -> Bool {
         let grid = panel?.deck ?? root
         let parent = tile.container ?? tile
         guard drag == nil, grid.tile(at: parent.number) === parent,
@@ -568,6 +608,7 @@ final class FolderController: NSObject {
                                folder: group, hiddenPanel: panel?.showsHiddenApps == true ? panel : nil,
                                rootIndex: rootIndex, search: query, dockOnly: dockOnly,
                                image: image, box: box, point: surface.convert(location, from: nil))
+        session.threeFingerSource = threeFingerSource
         drag = session
         if let searchHome {
             session.sourceArtwork = surface.takeReturnArtwork()
@@ -664,6 +705,10 @@ final class FolderController: NSObject {
     }
 
     private func move(_ session: IconDrag, to point: CGPoint, confirmExit: Bool = false) {
+        // A view touch can arrive before the first device sample.
+        if case .view = session.threeFingerSource, let contact = surface.activeDragContact(), contact.isRecent {
+            session.threeFingerSource = .device(contact.device)
+        }
         session.pointer = point
         session.icon.setFrameOrigin(CGPoint(x: point.x - session.grab.x, y: point.y - session.grab.y))
         guard !session.dockOnly else { return }
@@ -809,7 +854,13 @@ final class FolderController: NSObject {
                     target?.number == session.source.number {
             target = nil
         }
-        guard target !== session.target else { return }
+        guard target !== session.target else {
+            // Re-touching can continue a drag without leaving the folder.
+            if let target, session.hover == nil, !session.hoverFrame.isEmpty, panel == nil, !confirmExit {
+                scheduleHover(session, over: target)
+            }
+            return
+        }
         clearTarget(session)
         session.target = target
         if !session.onRoot {
@@ -832,9 +883,33 @@ final class FolderController: NSObject {
             surface.addSubview(session.ring, positioned: .below, relativeTo: session.icon)
             animate(session.ring, key: "opacity", from: 0, to: 1, duration: 0.11)
         }
+        scheduleHover(session, over: target)
+    }
+
+    private func scheduleHover(_ session: IconDrag, over target: Tile,
+                               since entered: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // The OS can keep a three-finger drag alive after the fingers lift.
+        // Only the preview depends on continuous contact. Keep the drop target
+        // until mouse-up, even when the timer expires between touches.
         let hover = DispatchWorkItem { [weak self, weak session, weak target] in
             guard let self, let session, drag === session, let target,
                   session.target === target, panel == nil else { return }
+            session.hover = nil
+            if let source = session.threeFingerSource {
+                let began: TimeInterval
+                switch source {
+                case .device(let device):
+                    guard let contact = surface.activeDragContact(), contact.device == device else { return }
+                    began = contact.began
+                case .view(let view):
+                    guard let start = view.began else { return }
+                    began = start
+                }
+                if began > entered {
+                    scheduleHover(session, over: target, since: began)
+                    return
+                }
+            }
             hideTargetHighlight(session)
             let preview: FolderPanel
             switch target.item {
@@ -850,7 +925,8 @@ final class FolderController: NSObject {
             session.enteredPreview = preview.cardFrame.contains(session.pointer)
         }
         session.hover = hover
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.72, execute: hover)
+        let remaining = max(0, entered + 0.72 - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: hover)
     }
 
     private func largeSource(on grid: PageDeck, for session: IconDrag) -> Tile? {
@@ -1152,20 +1228,31 @@ final class FolderController: NSObject {
             session.icon.removeFromSuperview()
             return
         }
-        if folder.isLarge {
+        // Only a panel already open at release stays open. This also covers
+        // new folders, whose permanent ID is assigned during the drop.
+        if folder.isLarge || panel == nil {
             detachPanel()
             surface.content.isHidden = false
             root.displayPages(pages, at: pages.page(of: index) ?? 0, reusing: artwork)
-            let member = root.tile(at: index)?.members.first { $0.item.app?.iconID == iconID }
-            land(session, on: member, in: root)
+            let tile = root.tile(at: index)
+            if folder.isLarge {
+                let member = tile?.members.first { $0.item.app?.iconID == iconID }
+                land(session, on: member, in: root)
+            } else {
+                // Reveal the new thumbnail only once the floating icon arrives.
+                if !reduceMotion, let tile, folder.preview.indices.contains(slot),
+                   let previous = FolderArtwork.beforeAppend(folder, reusing: artwork) {
+                    animate(tile.iconView, key: "contents", from: previous, to: previous, duration: 0.22)
+                }
+                land(session, on: tile, in: root, folderSlot: slot)
+            }
             return
         }
-        let expand = panel == nil
         detachPanel()
         // Avoid building hidden views or textures on the release frame.
         root.displayPages(pages, at: pages.page(of: index) ?? 0, covered: true, reusing: artwork)
         renamed = false
-        let sheet = show(folder, page: slot / root.geo.capacity, animateEntry: expand, reusing: artwork)
+        let sheet = show(folder, page: slot / root.geo.capacity, animateEntry: false, reusing: artwork)
         finishShifts(shifts, in: sheet.deck)
         land(session, on: sheet.deck.tile(at: slot), in: sheet.deck)
     }
@@ -1306,7 +1393,7 @@ final class FolderController: NSObject {
         }
     }
 
-    private func land(_ session: IconDrag, on tile: Tile?, in grid: PageDeck) {
+    private func land(_ session: IconDrag, on tile: Tile?, in grid: PageDeck, folderSlot: Int? = nil) {
         guard let tile else {
             session.icon.removeFromSuperview()
             grid.arrange(false)
@@ -1315,8 +1402,11 @@ final class FolderController: NSObject {
         let icon = session.icon
         // Keep a temporary hidden destination out of the Metal page cache.
         grid.arrange(true)
-        if tile.large == nil { tile.iconView.bitmap = icon.bitmap }
-        tile.alphaValue = 0
+        // A closed folder keeps its own composite artwork visible under the icon.
+        if folderSlot == nil {
+            if tile.large == nil { tile.iconView.bitmap = icon.bitmap }
+            tile.alphaValue = 0
+        }
         landing = (icon, tile, grid)
         guard !reduceMotion, let layer = icon.layer else { finishLanding(); return }
         let destination = tile.iconView.convert(tile.iconView.bounds, to: surface)
@@ -1328,13 +1418,24 @@ final class FolderController: NSObject {
             finishLanding()
         }
         layer.setAffineTransform(.identity)
-        icon.frame = destination
-        icon.alphaValue = 1
+        var opacity: CGFloat = 1
+        if let folderSlot {
+            // Only the first nine members have a thumbnail. Later ones shrink
+            // into the center of the plate and fade away.
+            let visible = tile.item.folder?.preview.indices.contains(folderSlot) == true
+            let frame = FolderArtwork.memberFrame(visible ? folderSlot : 4, in: destination)
+            icon.setFrameOrigin(CGPoint(x: frame.midX - icon.bounds.midX, y: frame.midY - icon.bounds.midY))
+            layer.transform = centeredScale(icon, frame.width / icon.bounds.width)
+            if !visible { opacity = 0 }
+        } else {
+            icon.frame = destination
+        }
+        icon.alphaValue = opacity
         layer.shadowOpacity = 0
         animate(icon, key: "position", from: NSValue(point: before), to: NSValue(point: layer.position), duration: 0.22)
         animate(icon, key: "transform", from: NSValue(caTransform3D: centeredScale(icon, 1.06)),
-                to: NSValue(caTransform3D: CATransform3DIdentity), duration: 0.22)
-        animate(icon, key: "opacity", from: 0.86, to: 1, duration: 0.18)
+                to: NSValue(caTransform3D: layer.transform), duration: 0.22)
+        animate(icon, key: "opacity", from: 0.86, to: opacity, duration: 0.18)
         CATransaction.commit()
     }
 
@@ -1344,6 +1445,7 @@ final class FolderController: NSObject {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         landing.tile.alphaValue = 1
+        landing.tile.iconView.layer?.removeAnimation(forKey: "contents")
         landing.tile.iconView.displayIfNeeded()
         landing.icon.removeFromSuperview()
         CATransaction.commit()

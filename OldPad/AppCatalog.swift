@@ -1,5 +1,19 @@
 import Foundation
 
+/// Keep an explicit application and its containing folder as independent sources.
+/// Only their scan results are merged.
+struct CustomAppSource: Identifiable, Hashable, Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case app, folder }
+    let url: URL
+    let kind: Kind
+    var id: String { url.path }
+
+    init(url: URL, kind: Kind) {
+        self.url = url.standardized
+        self.kind = kind
+    }
+}
+
 /// One installation slot. Two installed versions can share a bundle identifier.
 struct AppID: RawRepresentable, Hashable, Codable, Sendable {
     let rawValue: String
@@ -39,6 +53,7 @@ struct AppEntry: Sendable {
     private(set) var isHidden = false
     let bundleID: String
     let version: String?
+    let isCustom: Bool
     let appID: AppID
     private(set) var iconID: IconID
     var layoutID: String { appID.rawValue }
@@ -46,11 +61,12 @@ struct AppEntry: Sendable {
     fileprivate var alias: Alias?
 
     init(url: URL, name: String, bundleID: String, version: String? = nil,
-         layoutID: String? = nil, aliases: [String] = []) {
+         layoutID: String? = nil, aliases: [String] = [], isCustom: Bool = false) {
         self.url = url
         self.originalName = name
         self.bundleID = bundleID
         self.version = version
+        self.isCustom = isCustom
         let key = layoutID ?? (bundleID.isEmpty ? url.resolvingSymlinksInPath().path : bundleID.lowercased())
         appID = AppID(rawValue: key)
         iconID = IconID(appID)
@@ -135,11 +151,13 @@ enum AppCatalog {
     // copy without changing which installation the new layout refers to.
     private struct HistorySnapshot {
         let records: History
+        private let defaults: UserDefaults
         private let source: Data?
         private let fromLegacy: Bool
         private let writable: Bool
 
         init(_ defaults: UserDefaults) {
+            self.defaults = defaults
             let current = defaults.object(forKey: historyKey)
             let value = current ?? defaults.object(forKey: legacyHistoryKey)
             fromLegacy = current == nil
@@ -176,20 +194,22 @@ enum AppCatalog {
             return history
         }
 
-        func persist(_ updated: History, to defaults: UserDefaults) {
+        func prepareWrite(_ updated: History) -> () -> Void {
             // Copy a valid legacy map even when this scan found no changes.
             guard writable, updated != records || (fromLegacy && source != nil),
-                  let data = try? JSONEncoder().encode(updated) else { return }
-            // The scan may have taken long enough for another writer to modify
-            // either the migration source or the destination.
-            let value = defaults.object(forKey: fromLegacy ? legacyHistoryKey : historyKey)
-            if let source {
-                guard value as? Data == source else { return }
-            } else if value != nil {
-                return
+                  let data = try? JSONEncoder().encode(updated) else { return {} }
+            // Encode on the scanning queue. Recheck the migration source and
+            // destination when the app accepts this result.
+            return { [defaults, fromLegacy, source] in
+                let value = defaults.object(forKey: fromLegacy ? legacyHistoryKey : historyKey)
+                if let source {
+                    guard value as? Data == source else { return }
+                } else if value != nil {
+                    return
+                }
+                if fromLegacy && defaults.object(forKey: historyKey) != nil { return }
+                defaults.set(data, forKey: historyKey)
             }
-            if fromLegacy && defaults.object(forKey: historyKey) != nil { return }
-            defaults.set(data, forKey: historyKey)
         }
     }
 
@@ -199,6 +219,7 @@ enum AppCatalog {
         let name: String
         let aliases: [String]
         let installation: Installation
+        let isCustom: Bool
 
         func entry(layoutID: String, distinguish: Bool) -> AppEntry {
             var title = name
@@ -208,34 +229,56 @@ enum AppCatalog {
                 searchNames += [version, name] + ([name] + aliases).map { $0 + " " + version }
             }
             return AppEntry(url: url, name: title, bundleID: bundleID, version: installation.version,
-                            layoutID: layoutID, aliases: searchNames)
+                            layoutID: layoutID, aliases: searchNames, isCustom: isCustom)
         }
     }
 
-    /// Called from the app's serial scanning queue. Only the production caller
-    /// supplies standard defaults. Probes and QA scans leave user data alone.
+    // Safari is a hidden symlink on recent macOS versions. Finder lives outside the roots.
+    private static let supplemental = [
+        URL(fileURLWithPath: "/Applications/Safari.app", isDirectory: true),
+        URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)
+    ]
+
     static func scan(defaults: UserDefaults? = nil, persistHistory: Bool = true) -> [AppEntry] {
-        // Safari is a hidden symlink on recent macOS versions. Finder lives outside the roots.
-        scan(roots: roots, additional: [
-            URL(fileURLWithPath: "/Applications/Safari.app", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)
-        ], defaults: defaults, persistHistory: persistHistory)
+        scan(roots: roots, additional: supplemental, defaults: defaults, persistHistory: persistHistory)
     }
 
     static func scan(roots: [URL], additional: [URL] = [], defaults: UserDefaults? = nil,
                      persistHistory: Bool = true) -> [AppEntry] {
+        let result = discover(roots: roots, additional: additional, sources: [], defaults: defaults)
+        if persistHistory { result.persistHistory() }
+        return result.apps
+    }
+
+    struct ScanResult {
+        let apps: [AppEntry]
+        let issues: [String: String]
+        // The source list can change while scanning. Only the accepted result
+        // may update the stable installation slots used by the layout.
+        let persistHistory: () -> Void
+    }
+
+    static func discover(sources: [CustomAppSource], defaults: UserDefaults?) -> ScanResult {
+        discover(roots: roots, additional: supplemental, sources: sources, defaults: defaults)
+    }
+
+    static func discover(roots: [URL], additional: [URL] = [], sources: [CustomAppSource],
+                         defaults: UserDefaults? = nil) -> ScanResult {
         let snapshot = defaults.map(HistorySnapshot.init)
         let manager = FileManager.default
         var byPath = [String: Candidate]()
         var paths = [String]()
+        var issues = [String: String]()
         let preferences = Locale.preferredLanguages.map(Locale.Language.init(identifier:))
-        func add(_ url: URL) {
-            guard let app = autoreleasepool(invoking: { entry(url, preferences: preferences) }) else { return }
+        func add(_ app: Candidate) {
             let path = app.installation.path
-            // Prefer a real .app over an alias pointing to the same installation.
+            // A custom source cannot take over an existing built-in entry.
             if byPath[path] == nil { paths.append(path) }
-            else if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return }
+            else if app.isCustom || (try? app.url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return }
             byPath[path] = app
+        }
+        func addDefault(_ url: URL) {
+            if let app = autoreleasepool(invoking: { entry(url, preferences: preferences) }) { add(app) }
         }
         for root in roots {
             guard let entries = manager.enumerator(at: root, includingPropertiesForKeys: [],
@@ -255,9 +298,12 @@ enum AppCatalog {
                 let a = $0.pathComponents.count, b = $1.pathComponents.count
                 return a == b ? $0.path < $1.path : a < b
             }
-            candidates.forEach(add)
+            candidates.forEach(addDefault)
         }
-        additional.forEach(add)
+        additional.forEach(addDefault)
+        for source in sources {
+            issues[source.id] = scanCustom(source, preferences: preferences, add: add)
+        }
         var history = snapshot?.records ?? [:]
         var apps = [AppEntry]()
         let groups = Dictionary(grouping: paths.compactMap { byPath[$0] }) { $0.bundleID.lowercased() }
@@ -269,11 +315,70 @@ enum AppCatalog {
             if id == "com.apple.campo" && groups["com.apple.siri.launcher"] != nil { continue }
             apps += resolve(group, id: id, slots: &history[id, default: []])
         }
-        if persistHistory, let defaults { snapshot?.persist(history, to: defaults) }
-        return apps.sorted {
+        apps.sort {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.url.path < $1.url.path : order == .orderedAscending
         }
+        return ScanResult(apps: apps, issues: issues, persistHistory: snapshot?.prepareWrite(history) ?? {})
+    }
+
+    private static func scanCustom(_ source: CustomAppSource, preferences: [Locale.Language],
+                                   add: (Candidate) -> Void) -> String? {
+        let isApp = source.kind == .app
+        let missing = isApp ? "找不到应用" : "找不到文件夹"
+        var url = source.url
+        // A source can outlive several removals and remounts.
+        url.removeAllCachedResourceValues()
+        guard url.isFileURL, !url.pathComponents.dropLast().contains(where: { $0.lowercased().hasSuffix(".app") })
+        else { return "请选择独立的应用或文件夹" }
+        do {
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isReadableKey, .isPackageKey])
+            guard values.isDirectory == true else { return missing }
+            guard values.isReadable != false else { return "没有访问权限" }
+            if isApp {
+                guard let app = customEntry(url, preferences: preferences) else { return "应用不可用" }
+                add(app)
+            } else {
+                guard values.isPackage != true, url.pathExtension.lowercased() != "app",
+                      url.resolvingSymlinksInPath().path == url.standardizedFileURL.path
+                else { return "文件夹不可用" }
+                // Do not descend into subdirectories or other packages.
+                let items = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [],
+                                                                       options: .skipsHiddenFiles)
+                let apps = items.filter { $0.pathExtension.lowercased() == "app" }
+                for child in apps.sorted(by: { $0.path < $1.path }) {
+                    if let app = autoreleasepool(invoking: { customEntry(child, preferences: preferences) }) { add(app) }
+                }
+            }
+            return nil
+        } catch let error as CocoaError {
+            switch error.code {
+            case .fileReadNoSuchFile, .fileNoSuchFile: return missing
+            case .fileReadNoPermission: return "没有访问权限"
+            default: return isApp ? "无法读取应用" : "无法读取文件夹"
+            }
+        } catch {
+            return isApp ? "无法读取应用" : "无法读取文件夹"
+        }
+    }
+
+    private static func customEntry(_ url: URL, preferences: [Locale.Language]) -> Candidate? {
+        // The picker saves resolved paths. Never follow a replacement link or
+        // an unselected link inside a custom folder to another installation.
+        guard url.pathExtension.lowercased() == "app", !url.lastPathComponent.hasPrefix("."),
+              url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
+              let values = try? url.resourceValues(forKeys: [.isHiddenKey, .isDirectoryKey]),
+              values.isDirectory == true, values.isHidden != true else { return nil }
+        // A directory listing can return /private/var where the picker
+        // returned /var. Keep one URL when either source is later removed.
+        return entry(url.standardizedFileURL, preferences: preferences, isCustom: true)
+    }
+
+    static func isCurrentCustomApp(_ app: AppEntry) -> Bool {
+        var url = app.url
+        url.removeAllCachedResourceValues()
+        guard app.isCustom, let current = customEntry(url, preferences: []) else { return false }
+        return current.bundleID == app.bundleID && current.installation.version == app.version
     }
 
     private static func resolve(_ group: [Candidate], id: String, slots: inout [Installation]) -> [AppEntry] {
@@ -321,7 +426,7 @@ enum AppCatalog {
         }
     }
 
-    private static func entry(_ url: URL, preferences: [Locale.Language]) -> Candidate? {
+    private static func entry(_ url: URL, preferences: [Locale.Language], isCustom: Bool = false) -> Candidate? {
         // Read current metadata even when Foundation has cached a bundle at this URL.
         guard let bundle = Bundle(url: url),
               let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any],
@@ -359,7 +464,7 @@ enum AppCatalog {
             return value
         }.first
         let installation = Installation(path: url.resolvingSymlinksInPath().path, version: version)
-        return Candidate(url: url, bundleID: id, name: name, aliases: aliases, installation: installation)
+        return Candidate(url: url, bundleID: id, name: name, aliases: aliases, installation: installation, isCustom: isCustom)
     }
 
     static func search(_ query: String, in apps: [AppEntry]) -> [AppEntry] {

@@ -44,6 +44,13 @@ final class PageDots: TopView {
     }
 }
 
+private final class SearchMenuButton: NSButton {
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .arrow)
+    }
+}
+
 final class Surface: TopView, NSTextFieldDelegate {
     let deck: PageDeck
     let field = NSTextField()
@@ -79,8 +86,10 @@ final class Surface: TopView, NSTextFieldDelegate {
     private var notice: PanelNotice? {
         didSet { updateGestureBanner() }
     }
+    private var noticeRevision = 0
     var noticeText: String? { notice?.message }
-    var hasThreeFingerContact: () -> Bool = { false }
+    var noticeKind: NoticeKind? { notice?.kind }
+    var activeDragContact: () -> ThreeFingerContact? = { nil }
 
     init(geo: GridGeometry, icons: IconBank, page: Int, backdrop: CGImage, dim: Bool,
          collections: CollectionStore = CollectionStore(defaults: nil)) {
@@ -154,7 +163,9 @@ final class Surface: TopView, NSTextFieldDelegate {
         icon.contentTintColor = NSColor.white.withAlphaComponent(0.78)
         pill.addSubview(icon)
 
-        field.frame = CGRect(x: 33, y: 8, width: rect.width-68, height: 21)
+        let menuFrame = CGRect(x: rect.width - 36, y: 3, width: 30, height: 30)
+        let textX: CGFloat = 33
+        field.frame = CGRect(x: textX, y: 8, width: menuFrame.minX - textX, height: 21)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -168,11 +179,11 @@ final class Surface: TopView, NSTextFieldDelegate {
         field.delegate = self
         field.setAccessibilityLabel("搜索应用")
         pill.addSubview(field)
-        let more = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多")!,
-                            target: self, action: #selector(options(_:)))
+        let more = SearchMenuButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多")!,
+                                    target: self, action: #selector(options(_:)))
         more.isBordered = false
         more.contentTintColor = NSColor.white.withAlphaComponent(0.84)
-        more.frame = CGRect(x: rect.width - 36, y: 3, width: 30, height: 30)
+        more.frame = menuFrame
         more.toolTip = "OldPad 菜单"
         pill.addSubview(more)
         content.addSubview(pill)
@@ -246,18 +257,30 @@ final class Surface: TopView, NSTextFieldDelegate {
         notice?.place(in: deck.geo.feedbackArea, avoiding: folderPanel?.titleField.frame)
     }
 
-    func showNotice(_ text: String) {
-        notice?.removeFromSuperview()
-        let banner = PanelNotice(text)
-        notice = banner
-        layoutNotice()
-        addSubview(banner, positioned: .above, relativeTo: nil)
+    func showNotice(_ text: String, kind: NoticeKind = .warning) {
+        noticeRevision += 1
+        let revision = noticeRevision
+        if let notice {
+            notice.replace(with: text, kind: kind)
+            layoutNotice()
+        } else {
+            let banner = PanelNotice(text, kind: kind)
+            notice = banner
+            layoutNotice()
+            addSubview(banner, positioned: .above, relativeTo: nil)
+            banner.animateVisibility(true)
+        }
         NSAccessibility.post(element: self, notification: .announcementRequested,
-                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak banner] in
-            guard let self, let banner, self.notice === banner else { return }
-            banner.removeFromSuperview()
-            self.notice = nil
+                             userInfo: [.announcement: "\(kind.symbol.description)，\(text)",
+                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        // A replacement can arrive either during the hold or during the fade.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, noticeRevision == revision else { return }
+            notice?.animateVisibility(false) { [weak self] in
+                guard let self, self.noticeRevision == revision else { return }
+                self.notice?.removeFromSuperview()
+                self.notice = nil
+            }
         }
     }
 

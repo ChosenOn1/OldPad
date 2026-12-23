@@ -34,7 +34,7 @@ struct GridGeometry {
 
         // Both notices start at the same point. Each sizes itself to its
         // contents within the remaining space in the search row.
-        let left = search.maxX + 24
+        let left = search.maxX + 32
         let right = width - 16
         let halfHeight = min(28, floor(search.midY - safeTop - 3), floor(startY - search.midY - 4))
         feedbackArea = CGRect(x: left, y: search.midY - halfHeight,

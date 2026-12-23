@@ -29,7 +29,7 @@ struct GeometryTest {
         precondition(dock.dotY == ref.dotY - 78 && dock.tile(dock.capacity - 1).maxY < dock.dotY - 8)
         precondition(ref.columns == 7 && ref.rows == 5 && ref.capacity == 35)
         precondition(ref.search == CGRect(x: 629, y: 56, width: 254, height: 36))
-        precondition(ref.feedbackArea == CGRect(x: 907, y: 46, width: 589, height: 56))
+        precondition(ref.feedbackArea == CGRect(x: 915, y: 46, width: 581, height: 56))
         precondition(abs(ref.dx - 173) < 1 && abs(ref.dy - 162) < 1)
         for count in [0, 1, ref.capacity, 2 * ref.capacity + 3] { verifyReorder(count: count) }
         let small = GridGeometry(folderFor: ref, appCount: 2)
@@ -44,7 +44,7 @@ struct GeometryTest {
             precondition(g.columns == 7 && g.rows == 5 && g.capacity == 35)
             let area = g.feedbackArea
             precondition(g.search.midX == g.size.width / 2 && g.search.midY == area.midY)
-            precondition(area.minX == g.search.maxX + 24 && area.maxX == g.size.width - 16)
+            precondition(area.minX == g.search.maxX + 32 && area.maxX == g.size.width - 16)
             precondition(area.minY >= 38 && area.maxY < g.tile(0).minY)
             precondition(GridGeometry(folderFor: g, appCount: 5).feedbackArea == .zero)
             precondition(g.dotY + 16 <= CGFloat(h - dockHeight))

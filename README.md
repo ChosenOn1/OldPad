@@ -6,6 +6,16 @@ OldPad 是一个为 Apple 芯片 Mac 设计的全屏应用启动台。按 **⌥ 
 
 *界面预览使用模拟应用和内置渐变背景。*
 
+## 安装与首次打开
+
+支持运行 macOS 14 或更高版本的 Apple 芯片 Mac。从 [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) 下载对应版本的 `.dmg`，双击打开，将 OldPad 拖入「应用程序」文件夹，再从那里打开。尚无安装包时，可以[从源码运行](#从源码运行)。
+
+OldPad 永久免费、完全开源，尚未经过 Apple 公证。等作者攒够会费就安排上！
+
+**如果 macOS 提示无法验证开发者，请先确认安装包来自 OldPad 官方，再前往「系统设置」中的「隐私与安全性」，点击「仍要打开」。**
+
+如果系统明确提示有恶意软件或文件已损坏，请停止安装。详见[首次打开说明](Docs/Usage.md#安装与启动)。
+
 ## 整理应用
 
 - **固定分页**　每页 5 行 × 7 列，切换显示器时调整图标大小和间距。移动或隐藏图标后，只在当前页补位。
@@ -16,7 +26,7 @@ OldPad 是一个为 Apple 芯片 Mac 设计的全屏应用启动台。按 **⌥ 
 
 ## 从源码运行
 
-需要 Apple 芯片 Mac、macOS 14 或更高版本，以及包含 macOS SDK 的 Xcode。项目使用 Swift、AppKit 和 SwiftUI，无需安装第三方依赖。在项目根目录执行以下命令。
+需要 Apple 芯片 Mac、macOS 14 或更高版本，以及包含 macOS SDK 的 Xcode。首次构建需要联网，Xcode 会通过 Swift Package Manager 获取锁定版本的 [Sparkle](https://github.com/sparkle-project/Sparkle)。在项目根目录执行以下命令。
 
 ```sh
 ./build.sh
@@ -27,8 +37,8 @@ open outputs/OldPad.app
 
 ## 使用前须知
 
-- 本地构建采用临时签名，未经过 Apple 公证。当前版本没有内置在线更新。
-- OldPad 运行时默认在程序坞显示图标，菜单栏图标默认关闭。两处图标可在[程序坞与菜单栏](Docs/Usage.md#程序坞与菜单栏)中分别设置。
+- 本地构建采用临时签名。OldPad 每天在后台[检查更新](Docs/Usage.md#检查更新)，默认自动下载并在退出时安装。在「设置 → 通用」关闭「自动更新」后，仍会每天检查。
+- OldPad 运行时默认在程序坞显示图标，菜单栏图标默认关闭。可在「设置 → 通用」分别调整[图标显示](Docs/Usage.md#程序坞与菜单栏)。
 - 四指和五指捏合默认开启，使用 macOS 非公开接口，兼容性可能随系统更新变化。在启动台按 **⌘ ,** 打开设置，可单独启用或关闭任一手势，也可以查看[四指捏合冲突指引](Docs/Usage.md#四指捏合冲突)。
 - 「隐藏应用」只改变启动台里的显示，仍可通过搜索找到。**「卸载…」会请求访达将应用包移到废纸篓。**
 
@@ -36,4 +46,4 @@ open outputs/OldPad.app
 
 ## 许可证
 
-OldPad 源码采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。
+OldPad 源码采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。更新组件使用 [Sparkle 及其随附许可](Resources/Sparkle-LICENSE.txt)。

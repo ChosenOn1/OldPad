@@ -149,6 +149,16 @@ private struct TouchAPI {
     }
 }
 
+// One uninterrupted three-finger hold. Stationary fingers need not produce
+// new samples, so only the initial pickup has a freshness requirement.
+struct ThreeFingerContact: Equatable {
+    let device: UInt
+    let began: TimeInterval
+    var lastSample = ProcessInfo.processInfo.systemUptime
+
+    var isRecent: Bool { ProcessInfo.processInfo.systemUptime - lastSample < 0.12 }
+}
+
 // Callbacks run off the main thread. A keyed relay avoids passing an unretained
 // Swift object through C. Ordinary one- and two-finger frames never reach AppKit.
 private final class ContactRelay: @unchecked Sendable {
@@ -158,7 +168,7 @@ private final class ContactRelay: @unchecked Sendable {
     private var receivers: [UInt: Receiver] = [:]
     private var tracking: Set<UInt> = []
     private var checkDrags = false
-    private var lastThree: (device: UInt, time: TimeInterval)?
+    private var lastThree: ThreeFingerContact?
 
     // System drag recognition may cancel the view's touch sequence before the
     // first mouse drag. Reuse active pinch callbacks only while the panel is up.
@@ -169,11 +179,10 @@ private final class ContactRelay: @unchecked Sendable {
         lastThree = nil
     }
 
-    var hasThreeFingerContact: Bool {
+    var activeContact: ThreeFingerContact? {
         lock.lock()
         defer { lock.unlock() }
-        guard let lastThree else { return false }
-        return ProcessInfo.processInfo.systemUptime - lastThree.time < 0.12
+        return lastThree
     }
 
     func set(_ device: TouchAPI.Device, receiver: Receiver?) {
@@ -192,7 +201,12 @@ private final class ContactRelay: @unchecked Sendable {
         guard let receiver = receivers[id] else { return }
         if checkDrags {
             if count >= 3, ContactLayout.hasThreeActive(contacts, count: count) {
-                lastThree = (id, ProcessInfo.processInfo.systemUptime)
+                let now = ProcessInfo.processInfo.systemUptime
+                if lastThree?.device == id {
+                    lastThree?.lastSample = now
+                } else {
+                    lastThree = ThreeFingerContact(device: id, began: now, lastSample: now)
+                }
             } else if lastThree?.device == id {
                 lastThree = nil
             }
@@ -255,7 +269,7 @@ final class PinchMonitor: NSObject {
 
     private var session: TouchSession?
     var isConnected: Bool { session != nil }
-    var hasThreeFingerContact: Bool { ContactRelay.shared.hasThreeFingerContact }
+    var activeDragContact: ThreeFingerContact? { ContactRelay.shared.activeContact }
     func setDragDetection(_ enabled: Bool) { ContactRelay.shared.setDragDetection(enabled) }
     private var generation = 0
     private var stroke: PinchStroke?

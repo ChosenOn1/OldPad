@@ -20,7 +20,7 @@ private final class PanelLifetime {
 }
 
 // This source is only linked into a separate test process. It never sends
-// input to the system or reads other windows. Only the test probe is launched.
+// input to the system or reads other windows. Only dedicated test hosts are launched.
 extension AppDelegate {
     private func log(_ message: String) {
         print(message)
@@ -633,7 +633,7 @@ extension AppDelegate {
         let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError)
         launchFailed(apps[1], error: error)
         await delay(400)
-        check(ui.confirmation === superseded && ui.noticeText?.contains(apps[1].name) == true,
+        check(ui.confirmation === superseded && ui.noticeText?.contains(apps[1].name) == true && ui.noticeKind == .error,
               "delayed failure leaves a newer confirmation intact when the catalog has not changed")
         ui.refresh(apps)
         superseded.confirmButton.performClick(nil)
@@ -641,7 +641,7 @@ extension AppDelegate {
 
         ApplicationActions.testRunning = true
         await request()
-        check(ui.confirmation == nil && ui.noticeText != nil && NSApp.modalWindow == nil && recycled.isEmpty,
+        check(ui.confirmation == nil && ui.noticeKind == .warning && NSApp.modalWindow == nil && recycled.isEmpty,
               "running target shows a nonmodal notice")
         autoreleasepool { capture("qa-notice") }
         ui.deck.select(0)
@@ -670,7 +670,8 @@ extension AppDelegate {
         check(panel == nil && NSApp.modalWindow == nil, "late failure stays hidden")
         setVisible(true)
         await delay(350)
-        check(surface?.noticeText?.contains(apps[1].name) == true, "hidden failure is delivered on next open")
+        check(surface?.noticeText?.contains(apps[1].name) == true && surface?.noticeKind == .error,
+              "hidden failure is delivered with its type on next open")
 
         surface?.refresh(apps)
         let denied = await prompt()
@@ -877,7 +878,7 @@ extension AppDelegate {
               "inline large group members have no launch-all command")
         running(6)
         perform(groupMenu(), action)
-        check(fresh.noticeText == "该分组中的应用均已运行。" && panel?.isKeyWindow == true &&
+        check(fresh.noticeText == "该分组中的应用均已运行。" && fresh.noticeKind == .info && panel?.isKeyWindow == true &&
               fresh.confirmation == nil && calls.isEmpty, "fully running group shows a notice and stays open")
         running(1)
         let approved = prompt(5)
@@ -894,7 +895,8 @@ extension AppDelegate {
 
         setVisible(true)
         await delay(350)
-        check(surface?.noticeText?.contains("无法启动") == true && surface?.noticeText?.contains(apps[2].name) == true,
+        check(surface?.noticeKind == .error && surface?.noticeText?.contains("无法启动") == true &&
+              surface?.noticeText?.contains(apps[2].name) == true,
               "failed open is reported on the next manual reopen")
         calls.removeAll()
         running(2)
@@ -946,11 +948,11 @@ extension AppDelegate {
         }
         var launched = [URL]()
         root.onPress = { launched.append($0.url) }
-        let contactSource = ui.hasThreeFingerContact
-        ui.hasThreeFingerContact = { false }
+        let contactSource = ui.activeDragContact
+        ui.activeDragContact = { nil }
         window.dockDrag.inspect = { [weak self] _ in self?.check(false, "hidden panel exported to the Dock") }
         defer {
-            ui.hasThreeFingerContact = contactSource
+            ui.activeDragContact = contactSource
             window.dockDrag.inspect = nil
         }
         let manage = "管理隐藏的应用"
@@ -1003,14 +1005,14 @@ extension AppDelegate {
             let source = grid.convert(grid.geo.center(0), to: nil)
             let target = grid.convert(grid.geo.center(1), to: nil)
             for _ in 0..<100 where grid.tile(at: first)?.iconReady != true { await delay(15) }
-            ui.hasThreeFingerContact = { !hold }
+            ui.activeDragContact = { !hold ? ThreeFingerContact(device: 1, began: 0) : nil }
             mouse(.leftMouseDown, source)
             if hold {
                 for _ in 0..<80 where !ui.organizer.dragging { await delay(10) }
                 check(ui.organizer.dragging, "mouse hold lifts the hidden app")
             }
             mouse(.leftMouseDragged, target)
-            ui.hasThreeFingerContact = { false }
+            ui.activeDragContact = { nil }
             check(ui.organizer.dragging && ui.folderPanel === sheet &&
                   grid.tile(at: first + 1)?.frame == grid.geo.tile(0) &&
                   grid.entry(at: first)?.url == ui.collections.hiddenApps(in: apps).dropFirst(first).first?.url,
@@ -1179,9 +1181,9 @@ extension AppDelegate {
             AppEntry(url: app.url, name: String(format: "OldPadQA%04d", index), bundleID: app.bundleID)
         }
         root.onPress = { [weak self] _ in self?.check(false, "unexpected app activation during editing") }
-        let contactSource = ui.hasThreeFingerContact
-        defer { ui.hasThreeFingerContact = contactSource }
-        ui.hasThreeFingerContact = { false }
+        let contactSource = ui.activeDragContact
+        defer { ui.activeDragContact = contactSource }
+        ui.activeDragContact = { nil }
         ui.refresh(apps)
         root.go(0)
         await delay(400)
@@ -1269,10 +1271,10 @@ extension AppDelegate {
                   root.tile(at: 0)?.iconReady == true, "unique draggable result")
             let start = point(0)
             // Exercise direct mouse drag for a single result, plus three-finger pickup.
-            ui.hasThreeFingerContact = { index != 0 }
+            ui.activeDragContact = { index != 0 ? ThreeFingerContact(device: 1, began: 0) : nil }
             mouse(.leftMouseDown, start)
             mouse(.leftMouseDragged, CGPoint(x: start.x + 12, y: start.y))
-            ui.hasThreeFingerContact = { false }
+            ui.activeDragContact = { nil }
             mouse(.leftMouseDragged, end)
             check(ui.organizer.dragging && ui.query.isEmpty && ui.field.stringValue.isEmpty &&
                   root.page == page && root.count == before.count && ui.collections.grid(apps).map(\.url) == before,
@@ -1316,10 +1318,10 @@ extension AppDelegate {
             window.dockDrag.inspect = { item in offered = item.item as? NSURL }
             defer { window.dockDrag.inspect = nil }
             let before = ui.collections.grid(apps).map(\.name)
-            ui.hasThreeFingerContact = { true }
+            ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             mouse(.leftMouseDown, start)
             mouse(.leftMouseDragged, gap(2))
-            ui.hasThreeFingerContact = { false }
+            ui.activeDragContact = { nil }
             check(ui.organizer.dragging, "drag is live before Dock handoff")
             mouse(.leftMouseDragged, ui.convert(dockPoint, to: nil))
             await delay(100)
@@ -1344,13 +1346,13 @@ extension AppDelegate {
         await delay(450)
         let first = capacity + 3, second = capacity + 4
         await dragResult(first, to: point(0))
-        check(ui.folderPanel?.folder?.apps.map(\.url) == [apps[1].url, apps[first].url],
-              "search result dropped on an app creates a group")
-        await closeFolder()
+        check(ui.folderPanel == nil && !ui.content.isHidden &&
+              root.entry(at: 0)?.folder?.apps.map(\.url) == [apps[1].url, apps[first].url],
+              "quick search drop creates a closed group")
         await dragResult(second, to: point(0))
-        check(ui.folderPanel?.folder?.apps.map(\.url) == [apps[1].url, apps[first].url, apps[second].url],
-              "search result dropped on a group appends a member")
-        await closeFolder()
+        check(ui.folderPanel == nil && !ui.content.isHidden &&
+              root.entry(at: 0)?.folder?.apps.map(\.url) == [apps[1].url, apps[first].url, apps[second].url],
+              "quick search drop appends a member without opening the group")
         await dragResult(first, to: gap(2))
         check(root.entry(at: 0)?.folder?.apps.map(\.url) == [apps[1].url, apps[second].url] &&
               root.entry(at: 2)?.url == apps[first].url, "dragging a grouped search result extracts it once")
@@ -1421,9 +1423,9 @@ extension AppDelegate {
         let root = ui.deck
         var launched: [URL] = []
         root.onPress = { launched.append($0.url) }
-        let contactSource = ui.hasThreeFingerContact
-        defer { ui.hasThreeFingerContact = contactSource }
-        ui.hasThreeFingerContact = { false }
+        let contactSource = ui.activeDragContact
+        defer { ui.activeDragContact = contactSource }
+        ui.activeDragContact = { nil }
         func point(_ deck: PageDeck, _ slot: Int) -> CGPoint {
             deck.convert(deck.geo.center(slot), to: nil)
         }
@@ -1445,6 +1447,8 @@ extension AppDelegate {
             check(false, "tile \(index) did not shift to slot \(slot) after dwelling in a gap")
         }
         func mouse(_ type: NSEvent.EventType, _ location: CGPoint, queued: Bool = false) {
+            // Keep simulated contact through a hold unless the test lifts early.
+            if type == .leftMouseUp { ui.activeDragContact = { nil } }
             let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                                            timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1,
@@ -1499,16 +1503,15 @@ extension AppDelegate {
             } else {
                 // Simulate only the contact count. Deliver real window events in
                 // the same turn, without waiting for the long-press timer.
-                ui.hasThreeFingerContact = { input == .threeAtDown }
+                ui.activeDragContact = { input == .threeAtDown ? ThreeFingerContact(device: 1, began: 0) : nil }
                 mouse(.leftMouseDown, start)
-                ui.hasThreeFingerContact = { input == .threeAtMove }
+                ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             }
             let first = viaGrid ? CGPoint(x: start.x + 3, y: start.y)
                                 : CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
             mouse(.leftMouseDragged, first)
             if input != .hold {
                 check(ui.organizer.dragging, "\(input) lifts the icon on the first drag event")
-                ui.hasThreeFingerContact = { false }
             }
             let lifted = viaGrid ? ui.subviews.last : nil
             if viaGrid {
@@ -1630,10 +1633,9 @@ extension AppDelegate {
             }
             func release(_ start: CGPoint, _ end: CGPoint, exit: Bool = false, evict: Bool = true) {
                 remember(ui.folderPanel?.deck ?? root)
-                ui.hasThreeFingerContact = { true }
+                ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
                 mouse(.leftMouseDown, start)
                 mouse(.leftMouseDragged, exit ? outside : end)
-                ui.hasThreeFingerContact = { false }
                 if exit {
                     remember(root)
                     mouse(.leftMouseDragged, end)
@@ -1648,8 +1650,17 @@ extension AppDelegate {
             await verify("ordinary reorder")
             release(source, gap)
             await verify("evicted reorder")
-            release(source, target)
+            remember(root)
+            await hold(source)
+            mouse(.leftMouseDragged, target)
+            ui.icons.stop(clear: true)
+            mouse(.leftMouseUp, target)
+            check(ui.folderPanel == nil && !ui.content.isHidden && root.tile(at: 0)?.iconReady == true &&
+                  root.entry(at: 0)?.folder?.apps.map(\.url) == [apps[0].url, apps[1].url],
+                  "a quick mouse drop creates a closed folder with a visible thumbnail after cache eviction")
             await verify("merge")
+            click(target)
+            await verifyPage(opened().deck, "reuse-new-members")
             let group = opened().deck
             release(point(group, 1), point(group, 0))
             await verify("folder reorder")
@@ -1694,6 +1705,86 @@ extension AppDelegate {
                 expected.insert(moved, at: 0)
                 check(ui.collections.grid(apps).map(\.url) == expected && shown(row, at: row) &&
                       root.tile(at: row)?.layer?.opacity == 1, "quick release finishes the previewed row shift")
+            }
+            // A physical lift can precede AppKit's mouse-up by a whole hover interval.
+            // Exercise the same sequence on an ordinary app and on a saved folder.
+            func delayedDrop() -> NSView? {
+                let floating = ui.subviews.last
+                ui.icons.stop(clear: true)
+                mouse(.leftMouseUp, target)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    check(floating?.layer?.animation(forKey: "transform") != nil &&
+                          (floating?.layer?.transform.m11 ?? 1) < 0.3, "delayed drop still shrinks into the thumbnail")
+                }
+                return floating
+            }
+            func liftEarly() async {
+                remember(root)
+                ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
+                mouse(.leftMouseDown, source)
+                mouse(.leftMouseDragged, target)
+                await delay(140)
+                ui.activeDragContact = { nil }
+                await delay(810)
+            }
+            let beforeMerge = ui.collections.grid(apps).map(\.url)
+            await liftEarly()
+            check(ui.folderPanel == nil && ui.organizer.dragging &&
+                  ui.collections.grid(apps).map(\.url) == beforeMerge,
+                  "early three-finger lift suppresses the new folder preview and waits for mouse-up")
+            let merging = delayedDrop()
+            check(ui.folderPanel == nil && !ui.organizer.dragging && !ui.content.isHidden &&
+                  root.count == beforeMerge.count - 1 && root.tile(at: 0)?.iconReady == true &&
+                  root.entry(at: 0)?.folder?.apps.map(\.url) == beforeMerge.prefix(2).compactMap { $0 },
+                  "delayed mouse-up creates one closed folder with the original target first")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                check(root.tile(at: 0)?.iconView.layer?.animation(forKey: "contents") != nil,
+                      "the new folder holds the first thumbnail until the second icon lands")
+            }
+            await verify("new group before quick drop")
+            check(ui.folderPanel == nil && merging?.superview == nil &&
+                  root.tile(at: 0)?.iconView.layer?.animation(forKey: "contents") == nil,
+                  "delayed merge settles on the grid")
+            // The target must stay visible even if only its composite survived.
+            await verifyPage(root, "quick-drop-start")
+            let oldPlate = root.tile(at: 0)?.iconView.bitmap
+            let added = root.entry(at: 1)?.app?.iconID
+            await hold(source)
+            mouse(.leftMouseDragged, target)
+            await delay(100)
+            let lifted = ui.subviews.last
+            ui.icons.stop(clear: true)
+            mouse(.leftMouseUp, target)
+            let tile = root.tile(at: 0)
+            check(ui.folderPanel == nil && tile?.item.folder?.apps.last?.iconID == added &&
+                  tile?.alphaValue == 1 && tile?.iconReady == true && tile?.iconView.bitmap !== oldPlate,
+                  "quick drop updates the closed folder without a blank frame after cache eviction")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                await delay(65)
+                let scale = lifted?.layer?.presentation()?.transform.m11 ?? 0
+                check(scale > 0.20 && scale < 1.06 && lifted?.superview === ui,
+                      "the floating app shrinks into the visible thumbnail")
+            }
+            await delay(800)
+            check(ui.folderPanel == nil && lifted?.superview == nil && tile?.iconView.layer?.contents != nil &&
+                  tile?.iconView.layer?.animation(forKey: "contents") == nil,
+                  "quick drop retires the floating icon and cancels delayed opening")
+            if apps.count >= 4 {
+                guard let group = tile?.item.folder, let next = root.entry(at: 1)?.app else {
+                    check(false, "missing quick-drop folder or adjacent source")
+                    return
+                }
+                let before = group.apps.map(\.iconID)
+                await liftEarly()
+                check(ui.folderPanel == nil && ui.organizer.dragging &&
+                      ui.collections.grid(apps).first?.folder?.apps.map(\.iconID) == before,
+                      "early three-finger lift suppresses preview without committing before mouse-up")
+                let floating = delayedDrop()
+                check(ui.folderPanel == nil && !ui.organizer.dragging && root.entry(at: 0)?.folder?.id == group.id &&
+                      root.entry(at: 0)?.folder?.apps.map(\.iconID) == before + [next.iconID],
+                      "delayed mouse-up appends exactly once to the closed folder")
+                await delay(350)
+                check(ui.folderPanel == nil && floating?.superview == nil, "delayed drop settles on the grid")
             }
             ui.icons.stop(clear: true)
             ui.refresh(apps)
@@ -1798,11 +1889,11 @@ extension AppDelegate {
         await delay(780)
         check(!ui.organizer.dragging && ui.folderPanel == nil && root.count == apps.count && launched.isEmpty,
               "catalog refresh during drag cancels the hover and pending click")
-        await drag(source, target, using: .threeAtMove, checkLanding: true)
+        await drag(source, target, using: .threeAtMove, previewCount: 1, checkLanding: true)
         let pair = [apps[0].url, apps[1].url]
         let id = openedGroup().id
         check(openedGroup().apps.map(\.url) == pair && root.count == apps.count - 1 && launched.isEmpty,
-              "drop creates one folder with target before source")
+              "releasing after the preview opens keeps the new folder open with the target before the source")
         let smallHeight = opened().cardFrame.height
         await verifyPage(opened().deck, "folder-open")
         let title = opened().titleField
@@ -1991,13 +2082,21 @@ extension AppDelegate {
         check(launched == pair, "clicking a member dispatches exactly that app")
         if ui.folderPanel == nil { click(target); await delay(420) }
         await drag(point(opened().deck, 2), target, using: .threeAtDown, viaGrid: true)
-        check(openedGroup().id == id && openedGroup().apps.map(\.url) == pair + [apps[2].url],
-              "dropping the last member back onto the source appends it once")
+        check(ui.folderPanel == nil && root.entry(at: 0)?.folder?.id == id &&
+              root.entry(at: 0)?.folder?.apps.map(\.url) == pair + [apps[2].url],
+              "quick return appends the last member once and keeps the source closed")
+        click(target)
+        await delay(420)
 
         var expected = apps.map(\.url)
         var insertion = 1
         if apps.count >= 4 && root.geo.columns >= 3 {
             await drag(point(opened().deck, 2), source, using: .threeAtMove, viaGrid: true)
+            check(ui.folderPanel == nil && !ui.content.isHidden &&
+                  root.entry(at: 1)?.folder?.apps.map(\.url) == [apps[3].url, apps[2].url],
+                  "quick extraction onto an app creates a closed folder")
+            click(source)
+            await delay(420)
             let other = openedGroup()
             check(other.id != id && other.apps.map(\.url) == [apps[3].url, apps[2].url] &&
                   root.entry(at: 0)?.folder?.apps.map(\.url) == pair,
@@ -2008,9 +2107,12 @@ extension AppDelegate {
                   root.entry(at: 0)?.folder?.apps.map(\.url) == pair,
                   "Escape from the destination preview restores the source without moving the member")
             await drag(point(opened().deck, 1), target, using: .threeAtDown, viaGrid: true)
-            check(openedGroup().id == id && openedGroup().apps.map(\.url) == pair + [apps[2].url] &&
+            check(ui.folderPanel == nil && root.entry(at: 0)?.folder?.id == id &&
+                  root.entry(at: 0)?.folder?.apps.map(\.url) == pair + [apps[2].url] &&
                   root.entry(at: 1)?.url == apps[3].url,
-                  "direct transfer appends to the destination and leaves the survivor at the source")
+                  "quick transfer keeps the destination closed and leaves the survivor at the source")
+            click(target)
+            await delay(420)
             // Choose a different position than the catalog would have assigned.
             insertion = 2
             expected.swapAt(2, 3)
@@ -2071,10 +2173,9 @@ extension AppDelegate {
         click(target)
         await delay(500)
         let member = point(opened().deck, 0)
-        ui.hasThreeFingerContact = { true }
+        ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         mouse(.leftMouseDown, CGPoint(x: member.x + 12, y: member.y - 8))
         mouse(.leftMouseDragged, outside)
-        ui.hasThreeFingerContact = { false }
         let end = gap(2)
         mouse(.leftMouseDragged, end)
         await waitForExit()
@@ -2108,10 +2209,9 @@ extension AppDelegate {
         let right = ui.convert(CGPoint(x: ui.bounds.maxX - 12, y: ui.bounds.midY), to: nil)
         func liftToEdge(_ start: CGPoint, _ edge: CGPoint) {
             let initialPanel = ui.folderPanel
-            ui.hasThreeFingerContact = { true }
+            ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             mouse(.leftMouseDown, start)
             mouse(.leftMouseDragged, edge)
-            ui.hasThreeFingerContact = { false }
             check(ui.organizer.dragging && ui.folderPanel === initialPanel, "edge drag starts on the source grid")
         }
         func reach(_ page: Int, settled: Bool = true) async {
@@ -2231,8 +2331,10 @@ extension AppDelegate {
         let mergeTarget = root.currentRange.lowerBound + 2
         mouse(.leftMouseUp, point(root, 2))
         await delay(400)
-        check(openedGroup().apps.map(\.url) == [order[mergeTarget], origin],
-              "a standalone app can still create a folder on the target page")
+        check(ui.folderPanel == nil && !ui.content.isHidden && root.page == 1 &&
+              root.entry(at: root.currentRange.lowerBound + 2)?.folder?.apps.map(\.url) ==
+              [order[mergeTarget], origin].compactMap { $0 },
+              "a quick cross-page drop creates a closed folder on the target page")
     }
 
     // A display link here would change the refresh rate under test. Sample
@@ -2481,6 +2583,263 @@ extension AppDelegate {
         check(false, "reopened page did not populate")
     }
 
+    private func verifyFullScreenMenu() async throws {
+        guard let screen = targetScreen(),
+              let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            check(false, "full-screen test requires the selected display")
+            return
+        }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: ".build/OldPadFullScreenHost")
+        other.arguments = [root.path, display.stringValue]
+        try other.run()
+        let ready = root.appendingPathComponent("ready")
+        for _ in 0..<160 where other.isRunning && !files.fileExists(atPath: ready.path) { await delay(50) }
+        let ids = try String(contentsOf: ready, encoding: .utf8).split(separator: " ").compactMap { Int($0) }
+        // Test a point outside Settings so switching to a normal desktop cannot pass.
+        let edge = NSPoint(x: screen.frame.minX + 35, y: screen.frame.midY)
+        func onHostSpace() -> Bool {
+            ids.count == 2 && ids[0] == other.processIdentifier && other.isRunning &&
+                NSWindow.windowNumber(at: edge, belowWindowWithWindowNumber: 0) == ids[1]
+        }
+        func readyForLauncher() -> Bool {
+            onHostSpace() && NSWorkspace.shared.frontmostApplication?.processIdentifier == other.processIdentifier
+        }
+        for _ in 0..<60 where !readyForLauncher() { await delay(50) }
+        check(readyForLauncher(), "another foreground application entered full screen on display \(display)")
+        setVisible(true)
+        await delay(750)
+        guard let launcher = panel, launcher.isKeyWindow, launcher.isOnActiveSpace, launcher.screen == screen,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: launcher.windowNumber, context: nil,
+                characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43) else {
+            check(false, "launcher visible above full-screen host")
+            return
+        }
+        launcher.sendEvent(event)
+        await delay(600)
+        guard let owner = settings.window else {
+            check(false, "Command-comma opened settings"); return
+        }
+        check(onHostSpace() && panel == nil && owner.isKeyWindow && owner.isOnActiveSpace,
+              "settings took focus without leaving the other app's full-screen Space")
+        await verifySourceMenu(owner, onHostSpace: onHostSpace)
+        check(onHostSpace(), "settings stayed in the full-screen Space after both pickers")
+        owner.close()
+        try Data().write(to: root.appendingPathComponent("stop"))
+        for _ in 0..<100 where other.isRunning { await delay(50) }
+        check(!other.isRunning && other.terminationStatus == 0, "full-screen test host exited normally")
+    }
+
+    private func verifySourceMenu(_ owner: NSWindow, onHostSpace: () -> Bool) async {
+        func findButton(_ view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton, button.item(withTitle: "添加应用…") != nil { return button }
+            for child in view.subviews {
+                if let button = findButton(child) { return button }
+            }
+            return nil
+        }
+        for title in ["", "添加应用…", "添加文件夹…"] {
+            guard let content = owner.contentView, let button = findButton(content), let menu = button.menu else {
+                check(false, "custom source button missing"); return
+            }
+            func buttonReady() -> Bool {
+                let location = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                let center = owner.convertPoint(toScreen: location)
+                return button.isEnabled && button.window === owner &&
+                    NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == owner.windowNumber
+            }
+            // A sheet can still cover the button while its dismissal animation finishes.
+            for _ in 0..<60 where !buttonReady() { await delay(50) }
+            check(buttonReady(), "Add button receives clicks")
+            var reached = false
+            let inspect: @MainActor @Sendable () -> Void = {
+                if title.isEmpty { self.setVisible(true) }
+                reached = self.panel == nil && self.settings.isChoosingCustomSource && NSApp.windows.contains { popup in
+                    guard popup.level == .popUpMenu || popup.parent === owner, popup.isVisible, popup.isOnActiveSpace,
+                          popup.frame.intersects(owner.frame), !popup.ignoresMouseEvents else { return false }
+                    let frame = popup.frame
+                    return [frame.maxY - 16, frame.minY + 16].allSatisfy { y in
+                        NSWindow.windowNumber(at: NSPoint(x: frame.midX, y: y),
+                                              belowWindowWithWindowNumber: 0) == popup.windowNumber
+                    }
+                }
+                if reached && !title.isEmpty { self.perform(menu, title) }
+                menu.cancelTrackingWithoutAnimation()
+            }
+            let timer = Timer(timeInterval: 0.35, repeats: false) { _ in MainActor.assumeIsolated { inspect() } }
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            RunLoop.main.add(timer, forMode: .common)
+            button.performClick(nil)
+            for _ in 0..<30 where timer.isValid { await delay(25) }
+            timer.invalidate()
+            check(reached, "both native menu rows are visible and hit-testable above Settings")
+            await delay(400)
+            if !title.isEmpty {
+                for _ in 0..<60 where owner.attachedSheet?.isKeyWindow != true { await delay(50) }
+                guard let sheet = owner.attachedSheet as? NSOpenPanel else {
+                    check(false, "\(title) opens a sheet"); return
+                }
+                let point = NSPoint(x: sheet.frame.midX, y: sheet.frame.midY)
+                check(onHostSpace() && sheet.isVisible && sheet.isOnActiveSpace && sheet.isKeyWindow &&
+                      sheet.canChooseFiles == (title == "添加应用…") &&
+                      sheet.canChooseDirectories == (title == "添加文件夹…") &&
+                      NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == sheet.windowNumber,
+                      "\(title) shows the correct focused, unobscured picker")
+                sheet.cancel(nil)
+                for _ in 0..<60 where !owner.isKeyWindow || settings.isChoosingCustomSource { await delay(50) }
+            }
+            check(owner.isKeyWindow && owner.attachedSheet == nil && !settings.isChoosingCustomSource &&
+                  settings.customSources.isEmpty, "cancel restores settings focus and preserves empty sources")
+        }
+    }
+
+    private func verifyCustomApps() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("工具", isDirectory: true)
+        let offline = root.appendingPathComponent("离线", isDirectory: true)
+        let empty = root.appendingPathComponent("空目录", isDirectory: true)
+        let app = folder.appendingPathComponent("Portable.app", isDirectory: true)
+        let fixture = URL(fileURLWithPath: ".build/OldPadPortableProbe.app")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try files.createDirectory(at: empty, withIntermediateDirectories: false)
+        let direct = CustomAppSource(url: app, kind: .app)
+        let directory = CustomAppSource(url: folder, kind: .folder)
+        let suite = "local.oldpad.tests.sources." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var list = AppSources(defaults: preferences)
+        check(list.update([direct, directory, direct]) && AppSources(defaults: preferences).items == [direct, directory],
+              "independent folder and app preferences survive reload without duplicate paths")
+        check(list.update([]) && AppSources(defaults: preferences).items.isEmpty, "removing final source persists")
+        func eventually(_ message: String, _ test: () -> Bool) async {
+            for _ in 0..<120 {
+                if test() { check(true, message); return }
+                await delay(50)
+            }
+            check(false, message)
+        }
+        func custom() -> [AppEntry] { catalog?.filter(\.isCustom) ?? [] }
+        perform(makeMenu(), "设置…")
+        await eventually("opening General") { settings.window?.isKeyWindow == true }
+        guard let host = settings.window else { return }
+        check(settings.customSources.isEmpty && !settings.customExpanded, "QA starts isolated and collapsed")
+        let systemPicker = settings.presentCustomPicker
+        var sheet: NSOpenPanel?
+        settings.presentCustomPicker = { chooser, owner, finish in
+            sheet = chooser
+            systemPicker(chooser, owner, finish)
+        }
+        settings.chooseCustomSource(.folder)
+        await eventually("native folder picker attached to the settings window") {
+            sheet != nil && host.attachedSheet === sheet && sheet?.isVisible == true
+        }
+        setVisible(true)
+        toggle()
+        check(panel == nil && settings.window === host && settings.isChoosingCustomSource,
+              "launcher stays closed during source selection")
+        sheet?.cancel(nil)
+        await eventually("canceling the sheet restores focus without adding sources") {
+            !settings.isChoosingCustomSource && settings.customSources.isEmpty && host.isKeyWindow
+        }
+        var reply: (([URL]) -> Void)?
+        settings.presentCustomPicker = { chooser, _, finish in
+            sheet = chooser
+            reply = finish
+        }
+        settings.chooseCustomSource(.app)
+        check(sheet?.canChooseFiles == true && sheet?.canChooseDirectories == false &&
+              sheet?.allowsMultipleSelection == true, "application picker supports multiple apps")
+        let old = reply
+        settings.page = .gestures
+        old?([app])
+        settings.page = .general
+        settings.chooseCustomSource(.folder)
+        let closing = reply
+        host.close()
+        perform(makeMenu(), "设置…")
+        await eventually("reopened settings accepts a fresh choice") { settings.window?.isKeyWindow == true }
+        settings.chooseCustomSource(.folder)
+        old?([app])
+        closing?([empty])
+        check(settings.isChoosingCustomSource && settings.customSources.isEmpty,
+              "late callbacks after switching pages and closing cannot consume a new selection")
+        reply?([folder, empty, folder])
+        reply?([app])
+        await eventually("multi-select expands once, deduplicates, and accepts empty folders") {
+            settings.customExpanded && settings.customSources.count == 2 && !settings.scanning &&
+            settings.customIssues.isEmpty && custom().isEmpty
+        }
+        try files.copyItem(at: fixture, to: app)
+        await eventually("folder monitor discovers an added application") { custom().count == 1 }
+        settings.chooseCustomSource(.app)
+        reply?([app, app])
+        await eventually("explicit and folder sources share one launchable entry") {
+            settings.customSources.contains(direct) && !settings.scanning && custom().count == 1
+        }
+        settings.removeCustomItem(directory)
+        await eventually("removing the folder retains the explicit app") {
+            !settings.scanning && !settings.customSources.contains(directory) && custom().count == 1
+        }
+        try files.moveItem(at: app, to: root.appendingPathComponent("Moved.app"))
+        await eventually("missing app only has a warning in settings") {
+            settings.customIssues[direct.id] != nil && custom().isEmpty
+        }
+        try files.moveItem(at: root.appendingPathComponent("Moved.app"), to: app)
+        await eventually("restoring a direct app reattaches the monitor") {
+            settings.customIssues.isEmpty && custom().count == 1
+        }
+        settings.chooseCustomSource(.folder)
+        reply?([folder])
+        await eventually("adding the folder again") { settings.customSources.contains(directory) && !settings.scanning }
+        settings.removeCustomItem(direct)
+        await eventually("removing the app leaves the folder source intact") {
+            !settings.scanning && !settings.customSources.contains(direct) && custom().count == 1
+        }
+        try files.moveItem(at: folder, to: offline)
+        await eventually("unavailable folder keeps its configuration") {
+            settings.customIssues[directory.id] != nil && settings.customSources.contains(directory) && custom().isEmpty
+        }
+        try files.moveItem(at: offline, to: folder)
+        await eventually("folder return restores the application") { settings.customIssues.isEmpty && custom().count == 1 }
+        guard let entry = custom().first else { return }
+        check(!ApplicationActions.canUninstall(entry), "custom app cannot be uninstalled")
+        setVisible(true)
+        await delay(400)
+        try files.moveItem(at: folder, to: offline)
+        surface?.deck.onPress?(entry)
+        await eventually("stale icon shows an inline message without closing the panel") {
+            surface?.noticeKind == .warning && surface?.noticeText?.contains("暂时不可用") == true && panel?.isVisible == true
+        }
+        await eventually("stale icon disappears on refresh") { custom().isEmpty }
+        try files.moveItem(at: offline, to: folder)
+        await eventually("custom entry returns to grid") { custom().count == 1 }
+        surface?.deck.onPress?(entry)
+        await eventually("Launch Services opened only the test bundle") {
+            panel == nil && files.fileExists(atPath: folder.appendingPathComponent("probe-started").path)
+        }
+        perform(makeMenu(), "设置…")
+        await eventually("reopened settings starts collapsed") {
+            settings.window?.isKeyWindow == true && !settings.customExpanded
+        }
+        settings.customExpanded = true
+        settings.scan()
+        for source in settings.customSources { settings.removeCustomItem(source) }
+        await eventually("edits during a scan cannot bring removed applications back") {
+            !settings.scanning && settings.customSources.isEmpty && settings.customIssues.isEmpty && custom().isEmpty
+        }
+        check(files.fileExists(atPath: app.path), "removal leaves the bundle on disk")
+        settings.window?.close()
+    }
+
     private func verifySettings() async {
         // Drive the real AppKit windows without changing macOS preferences.
         let savedSystem = settings.readSystem
@@ -2521,32 +2880,39 @@ extension AppDelegate {
         let grid = (0..<35).map(geo.tile)
         let original = first.frame
         let editor = ui.field.currentEditor()
-        let left = geo.search.maxX + 24
+        let left = geo.search.maxX + 32
         let right = ui.bounds.maxX - 16
         func aligned(_ frame: CGRect) -> Bool {
             frame.minX == left && frame.maxX <= right && frame.midY == geo.search.midY
         }
-        check(aligned(original), "gesture reminder aligns 24 points to the right of search")
+        check(aligned(original), "gesture reminder aligns 32 points to the right of search")
         let latest = CollectionStore.ResizeFailure.noSpace.rawValue
         var longWidth: CGFloat = 0
-        for message in [String(repeating: "无法打开应用，请稍后重试。", count: 12), latest] {
-            ui.showNotice(message)
+        let examples: [(String, NoticeKind)] = [
+            ("已保存当前布局，原始记录已保留。", .success), ("该分组中的应用均已运行。", .info),
+            (String(repeating: "无法打开应用，请稍后重试。", count: 12), .error), (latest, .warning)
+        ]
+        for (message, kind) in examples {
+            ui.showNotice(message, kind: kind)
             let notices = ui.subviews.compactMap { $0 as? PanelNotice }
             guard notices.count == 1, let notice = notices.first else { check(false, "expected one notice"); return }
-            check(notice.message == message && first.isHidden && aligned(notice.frame) &&
+            check(notice.message == message && notice.kind == kind && first.isHidden && aligned(notice.frame) &&
                   notice.frame.maxY <= grid[0].minY && ui.bounds.contains(notice.frame),
                   "latest notice replaces the reminder without covering search or icons")
+            check(notice.hitTest(CGPoint(x: notice.frame.midX, y: notice.frame.midY)) == nil,
+                  "notice does not consume pointer events")
             check(editor != nil && ui.field.currentEditor() === editor, "notice preserves search focus")
-            if message != latest {
+            if kind == .error {
                 longWidth = notice.frame.width
                 await delay(500)
-            } else if right - left >= 400 {
+            } else if kind == .warning && right - left >= 400 {
                 check(notice.frame.height == 36 && notice.frame.width < longWidth,
                       "large group warning fits a shorter single-line notice")
             }
         }
         await delay(2750)
-        check(ui.noticeText == latest && first.isHidden, "expired notice cannot clear its replacement")
+        check(ui.noticeText == latest && ui.noticeKind == .warning && first.isHidden,
+              "expired notice cannot clear its replacement")
         await delay(600)
         check(ui.noticeText == nil && ui.gestureBanner === first && !first.isHidden && first.frame == original &&
               (0..<35).map(ui.deck.geo.tile) == grid, "notice expiry restores the same reminder without moving tiles")
@@ -2560,12 +2926,13 @@ extension AppDelegate {
         settings.readSystem = { clear }
         settings.refresh()
         check(!settings.showGuide && !settings.needsBanner, "resolving pinch collapses guide even when spread remains on")
-        settings.page = .apps
+        settings.page = .general
         perform(makeMenu(), "设置…")
-        check(settings.window === window && settings.page == .apps, "menu reuses settings window")
-        check(SettingsWindow.Page.allCases.suffix(3) == [.apps, .support, .about] &&
-              NSImage(systemSymbolName: SettingsWindow.Page.support.symbol, accessibilityDescription: nil) != nil,
-              "feedback and support appears between app management and about with a valid icon")
+        check(settings.window === window && settings.page == .general, "menu reuses settings window")
+        check(SettingsWindow.Page.allCases == [.general, .gestures, .support, .about] &&
+              SettingsWindow.Page.allCases.allSatisfy {
+                  NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil
+              }, "general combines icons and applications and all four sidebar icons exist")
         settings.page = .support
         await delay(150)
         perform(makeMenu(), "设置…")
@@ -2579,7 +2946,16 @@ extension AppDelegate {
         check(surface?.gestureBanner == nil && panel?.isKeyWindow == true, "launcher opens normally with spread only")
         perform(makeMenu(), "设置…")
         await delay(450)
-        check(settings.window?.isKeyWindow == true && panel == nil, "menu hands off to settings")
+        check(settings.window?.isKeyWindow == true && panel == nil && settings.page == .general,
+              "menu opens a new settings window on General")
+        settings.page = .gestures
+        settings.readSystem = { conflict }
+        settings.refresh()
+        check(settings.conflict && !settings.showGuide, "a conflict shows a collapsed guide by default")
+        settings.showGuide = true
+        settings.readSystem = { GestureDetection(pinch: nil, spread: true) }
+        settings.refresh()
+        check(!settings.conflict && !settings.showGuide, "unknown pinch status removes the whole guide")
         settings.window?.close()
 
         settings.readSystem = { conflict }
@@ -2616,7 +2992,7 @@ extension AppDelegate {
     private func verifyIconVisibility() async {
         let initial = settings.visibleIcons
         perform(makeMenu(), "设置…")
-        settings.page = .icons
+        check(settings.page == .general, "icon preferences are available on General")
         await delay(350)
         guard let window = settings.window else { check(false, "icon settings missing"); return }
         func verify(_ icons: Set<LauncherIcon>, _ message: String) {
@@ -2681,7 +3057,8 @@ extension AppDelegate {
             check(surface?.confirmation != nil, "recovery confirmation in launcher")
             return surface!.confirmation!
         }
-        check(surface?.noticeText == LayoutStorage.Recovery.empty.message, "temporary layout warning")
+        check(surface?.noticeKind == .warning && surface?.noticeText == LayoutStorage.Recovery.empty.message,
+              "temporary layout warning")
         let old = prompt()
         press(36)
         check(surface?.confirmation == nil && makeMenu().item(withTitle: label) != nil, "Return cancels recovery")
@@ -2700,7 +3077,8 @@ extension AppDelegate {
         check(surface?.confirmation === active, "stale buttons do not act on a new panel")
         active.confirmButton.performClick(nil)
         active.confirmButton.performClick(nil)
-        check(surface?.confirmation == nil && makeMenu().item(withTitle: label) == nil, "one explicit recovery")
+        check(surface?.confirmation == nil && makeMenu().item(withTitle: label) == nil && surface?.noticeKind == .success,
+              "one explicit recovery with success feedback")
         setVisible(false)
         await delay(500)
         setVisible(true)
@@ -2710,14 +3088,21 @@ extension AppDelegate {
 
     func verifyStartup() {
         Task { @MainActor in
+            @MainActor func checkSharedMenu() {
+                let items = makeMenu().items
+                check(items.first?.title == "设置…" && !items.contains {
+                    $0.title.hasPrefix("打开 OldPad") || $0.title.hasPrefix("收起 OldPad")
+                }, "shared menu starts with Settings and omits the launcher toggle")
+            }
             await delay(600)
             if CommandLine.arguments.contains("--expect-silent") {
                 check(panel == nil && surface == nil, "silent startup creates no panel")
-                check(makeMenu().items.contains { $0.title.hasPrefix("打开 OldPad") }, "menu ready")
+                checkSharedMenu()
                 check(applicationShouldHandleReopen(NSApp, hasVisibleWindows: false), "manual reopen accepted")
                 await delay(400)
             }
             check(panel?.isKeyWindow == true && surface?.field.currentEditor() != nil, "manual open focuses search")
+            checkSharedMenu()
             setVisible(false)
             await delay(400)
             check(panel == nil && surface == nil, "dismissal after startup")
@@ -2731,6 +3116,19 @@ extension AppDelegate {
             let profile = CommandLine.arguments.contains("--memory")
             log("pid \(getpid()), shortcut \(shortcut), gesture registration \(gestureReady)")
             for _ in 0..<100 where catalog == nil { await delay(50) }
+            if CommandLine.arguments.contains("--fullscreen-menu") {
+                do { try await verifyFullScreenMenu() }
+                catch { check(false, "full-screen menu fixture failed: \(error)") }
+                NSApp.terminate(nil)
+                return
+            }
+            if CommandLine.arguments.contains("--custom-apps") {
+                do { try await verifyCustomApps() }
+                catch { check(false, "custom app fixture failed: \(error)") }
+                log("Custom app checks finished")
+                NSApp.terminate(nil)
+                return
+            }
             if CommandLine.arguments.contains("--settings") {
                 await verifySettings()
                 NSApp.terminate(nil)

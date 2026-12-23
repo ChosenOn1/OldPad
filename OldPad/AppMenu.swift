@@ -306,3 +306,40 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
         }
     }
 }
+
+/// AppKit can order a nonactivating panel's menus on the app's desktop, or
+/// under the panel even when both windows report the same active Space.
+@MainActor
+final class PanelMenuHost: NSObject, NSMenuDelegate {
+    private let panel: NSWindow
+    private let existing: Set<ObjectIdentifier>
+    private var attached: [NSWindow] = []
+
+    init?(panel: NSWindow) {
+        guard panel.styleMask.contains(.nonactivatingPanel) else { return nil }
+        self.panel = panel
+        existing = Set(NSApp.windows.filter { $0.isVisible && $0.level == .popUpMenu }.map(ObjectIdentifier.init))
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        for item in menu.items { item.submenu?.delegate = self }
+        // AppKit creates the window after this callback, while tracking the menu.
+        RunLoop.main.perform(inModes: [.eventTracking, .default]) { [weak self] in
+            MainActor.assumeIsolated { self?.attachPopups() }
+        }
+    }
+
+    private func attachPopups() {
+        guard panel.isVisible, panel.isOnActiveSpace else { return }
+        for window in NSApp.windows where window.level == .popUpMenu && window.isVisible &&
+            window.parent == nil && !window.ignoresMouseEvents &&
+            !existing.contains(ObjectIdentifier(window)) && window.frame.intersects(panel.frame) {
+            panel.addChildWindow(window, ordered: .above)
+            attached.append(window)
+        }
+    }
+
+    func detach() {
+        for window in attached where window.parent === panel { panel.removeChildWindow(window) }
+    }
+}

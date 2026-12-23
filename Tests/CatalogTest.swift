@@ -234,6 +234,93 @@ struct CatalogTest {
         try install("Local/Build", "", build: "26")
         precondition(scan().contains { $0.name == "Editor 26" && $0.version == "26" })
         print("Version selection, upgrade, duplicate fallback, layout, search and independent labels passed")
+
+        try fixture("Sources/Standard/Agent", name: "已安装", id: "sample.installed", flags: sameVersion)
+        try fixture("Sources/便携/Agent", name: "副本", id: "sample.installed", flags: sameVersion)
+        try fixture("Sources/便携/工具", name: "工具", id: "sample.tool", flags: sameVersion)
+        try fixture("Sources/便携/.Hidden", name: "隐藏", id: "sample.hidden")
+        try fixture("Sources/便携/工具.app/Contents/Helpers/Helper", name: "内部", id: "sample.helper")
+        try fixture("Sources/便携/Nested/Other", name: "另一个版本", id: "sample.tool",
+                    flags: ["CFBundleShortVersionString": "3.0"])
+        try fixture("Sources/便携/Background", name: "后台", id: "sample.background", flags: ["LSBackgroundOnly": true])
+        try checkCustomSources(in: root.appendingPathComponent("Sources"))
         print("Catalog tests passed")
+    }
+
+    private static func checkCustomSources(in root: URL) throws {
+        let files = FileManager.default
+        let standard = root.appendingPathComponent("Standard")
+        func source(_ path: String, _ kind: CustomAppSource.Kind = .app) -> CustomAppSource {
+            CustomAppSource(url: root.appendingPathComponent(path, isDirectory: true), kind: kind)
+        }
+        let folder = source("便携", .folder)
+        let direct = source("便携/工具.app")
+        let nested = source("便携/Nested/Other.app")
+        let empty = source("Empty", .folder)
+        try files.createDirectory(at: empty.url, withIntermediateDirectories: true)
+        let sources = [folder, direct, empty, source("Standard/Agent.app")]
+        let saved = try JSONEncoder().encode(sources)
+        let decoded = try JSONDecoder().decode([CustomAppSource].self, from: saved)
+        precondition(decoded == sources && source("便携/./工具.app").id == direct.id)
+        let defaults = MemoryDefaults()
+        func discover(_ items: [CustomAppSource]) -> AppCatalog.ScanResult {
+            AppCatalog.discover(roots: [standard], sources: items, defaults: defaults)
+        }
+        let linked = source("便携/Linked.app")
+        try files.createSymbolicLink(at: linked.url, withDestinationURL: nested.url)
+        let result = discover(decoded)
+        precondition(result.issues.isEmpty && result.apps.count == 2 && defaults.writes == 0)
+        let tool = result.apps.first { $0.isCustom }!
+        let installed = result.apps.first { !$0.isCustom }!
+        precondition(tool.url == direct.url && installed.name == "已安装")
+        precondition(AppCatalog.isCurrentCustomApp(tool))
+        precondition(discover([folder]).apps.map(\.url) == result.apps.map(\.url))
+        precondition(discover([direct]).apps.map(\.url) == result.apps.map(\.url))
+        precondition(discover([]).apps.map(\.url) == [installed.url])
+        precondition(defaults.writes == 0)
+        result.persistHistory()
+        precondition(defaults.writes == 1)
+        let versions = discover([folder, nested])
+        precondition(versions.apps.filter(\.isCustom).count == 2)
+        precondition(versions.apps.first { $0.url == direct.url }?.appID == tool.appID)
+        versions.persistHistory()
+        result.persistHistory()
+        precondition(defaults.writes == 2)
+
+        let layout = CollectionStore(defaults: defaults)
+        _ = layout.pages(result.apps, capacity: 35)
+        let group = layout.combine(tool, with: installed)!
+        let moved = root.appendingPathComponent("Unavailable", isDirectory: true)
+        try files.moveItem(at: folder.url, to: moved)
+        let absent = discover(sources)
+        precondition(absent.issues[folder.id] == "找不到文件夹" && absent.issues[direct.id] == "找不到应用")
+        precondition(!AppCatalog.isCurrentCustomApp(tool))
+        precondition(layout.grid(absent.apps).map(\.name) == ["已安装"])
+        absent.persistHistory()
+        try files.createSymbolicLink(at: folder.url, withDestinationURL: moved)
+        precondition(discover(sources).apps.map(\.url) == [installed.url])
+        precondition(!AppCatalog.isCurrentCustomApp(tool))
+        try files.removeItem(at: folder.url)
+        try files.moveItem(at: moved, to: folder.url)
+        let restored = discover(decoded)
+        precondition(restored.issues.isEmpty && AppCatalog.isCurrentCustomApp(tool))
+        precondition(layout.grid(restored.apps).first?.folder?.id == group)
+
+        let rejected = [linked, source("便携/.Hidden.app"), source("便携/Background.app"),
+                        source("便携/工具.app/Contents/Helpers", .folder), source("便携/工具.app", .folder)]
+        let invalid = discover(rejected)
+        precondition(invalid.apps.map(\.url) == [installed.url] && invalid.issues.count == rejected.count)
+        do {
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: empty.id)
+            defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: empty.id) }
+            if !files.isReadableFile(atPath: empty.id) {
+                precondition(discover(sources).issues[empty.id] == "没有访问权限")
+            }
+        }
+        precondition(discover(sources).issues.isEmpty)
+        try files.removeItem(at: direct.url)
+        try files.copyItem(at: installed.url, to: direct.url)
+        precondition(!AppCatalog.isCurrentCustomApp(tool))
+        print("Custom sources, one-level scanning, duplicate removal, offline recovery and delayed writes passed")
     }
 }

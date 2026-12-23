@@ -17,9 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let scanQueue = DispatchQueue(label: "local.oldpad.scan", qos: .userInitiated)
     private var scanInFlight = false
     private var needsRescan = false
-    private var scanPredatesRemoval = false
+    private var invalidatedScan = false
     private var refreshTask: DispatchWorkItem?
-    private var watchers = [DispatchSourceFileSystemObject]()
+    private var sourceMonitor: AppSourceMonitor?
+    private var sources = AppSources(defaults: nil)
+    private var checkingLaunch: UUID?
     private var lastScan: TimeInterval = 0
     private(set) var catalog: [AppEntry]?
     private var wallpaperURL: URL?
@@ -35,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var surface: Surface?
     private var visibility: CGFloat = 0
     private var presenting = false
-    private var pendingFailure: String?
+    private var pendingNotice: (message: String, kind: NoticeKind)?
     private var finderTrash: FinderTrash?
     private weak var trackingMenu: NSMenu?
     private var inMenu: Bool { trackingMenu != nil }
@@ -52,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let showPanel = LaunchPolicy.shouldShowPanel(
+        let showPanel = !UpdateRelaunch.consume() && LaunchPolicy.shouldShowPanel(
             onLaunch: notification, arguments: CommandLine.arguments,
             event: NSAppleEventManager.shared().currentAppleEvent
         )
@@ -70,18 +72,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         collections = CollectionStore()
+        sources = AppSources(defaults: .standard)
         #endif
         collections.onStorageFailure = { [weak self] message in self?.reportFailure(message) }
         groupLauncher.isCurrent = { [weak self] app in
-            guard let self, collections.containsIcon(app, includingHidden: false) else { return false }
+            guard let self, sources.includes(app), collections.containsIcon(app, includingHidden: false) else { return false }
             return catalog?.contains { $0.appID == app.appID && $0.url == app.url && $0.version == app.version } == true
         }
         page = UserDefaults.standard.integer(forKey: "LastPage")
         ready = true
         scan()
-        watchDirectories()
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+                     NSWorkspace.didRenameVolumeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumesChanged),
+                                                               name: name, object: nil)
+        }
         registerShortcut()
         configureSettings()
+        #if canImport(Sparkle) && !OLDPAD_QA
+        settings.updates.onInstallerLaunch = { [weak self] in
+            guard let self, panel != nil else { return }
+            inGesture = false
+            monitor.cancelUntilLift()
+            trackingMenu?.cancelTracking()
+            dismiss(hideApp: false)
+        }
+        settings.updates.start()
+        #endif
         NotificationCenter.default.addObserver(self, selector: #selector(powerChanged),
                                                name: .NSProcessInfoPowerStateDidChange, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
@@ -92,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return presenting
         }
         monitor.onProgress = { [weak self] amount in
-            guard let self, finderTrash == nil, !inMenu, NSApp.modalWindow == nil else { return }
+            guard let self, canPresentLauncher, !inMenu, NSApp.modalWindow == nil else { return }
             if !inGesture {
                 transition.stop()
                 inGesture = true
@@ -209,18 +226,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { @MainActor [weak self] in self?.panel?.updateRefreshPolicy() }
     }
 
+    #if canImport(Sparkle)
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        settings.updates.applicationShouldTerminate(sender)
+    }
+    #endif
+
     func applicationWillTerminate(_ notification: Notification) {
         guard ready else { return }
+        #if canImport(Sparkle)
+        settings.updates.applicationWillTerminate()
+        #endif
         groupLauncher.cancelAll()
-        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.activeSpaceDidChangeNotification,
-                                                            object: nil)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         finderTrash = nil
         settings.window?.close()
         dismiss()
         monitor.stop()
         if let hotkey { UnregisterEventHotKey(hotkey) }
         if let listener { RemoveEventHandler(listener) }
-        watchers.forEach { $0.cancel() }
+        sourceMonitor = nil
+        refreshTask?.cancel()
     }
 
     private func registerShortcut() {
@@ -264,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // turns later. Restore just the window that initiated this transition.
         if let window {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak window] in
-                guard let self, let window, settings.window === window,
+                guard let self, let window, settings.window === window, !settings.isChoosingCustomSource,
                       NSApp.activationPolicy() == policy, !window.isKeyWindow else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil)
@@ -310,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func presentMenu(_ menu: NSMenu, at point: NSPoint, in anchor: NSView) {
         guard !inMenu, let window = anchor.window, window.isVisible else { return }
         let launcher = window as? LauncherPanel
-        let host = launcher.flatMap { $0.opensWithoutActivation ? LauncherMenuHost(panel: $0) : nil }
+        let host = launcher.flatMap { PanelMenuHost(panel: $0) }
         trackingMenu = menu
         defer {
             host?.detach()
@@ -325,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var canShowSettings: Bool {
-        finderTrash == nil && !inGesture && (surface == nil || presenting) &&
+        !settings.isChoosingCustomSource && finderTrash == nil && !inGesture && (surface == nil || presenting) &&
             surface?.confirmation == nil && surface?.folderPanel == nil &&
             surface?.appMenu.editor == nil && surface?.organizer.dragging != true &&
             (surface?.field.currentEditor() as? NSTextView)?.hasMarkedText() != true
@@ -351,6 +377,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings.retryMonitor = { [weak self] in self?.refreshPinchMonitor() }
         settings.manageHidden = { [weak self] in self?.manageHiddenApps() }
         settings.scan = { [weak self] in self?.manualScan() }
+        settings.customSources = sources.items
+        settings.customSourceError = sources.error
+        settings.addCustomSources = { [weak self] additions in
+            guard let self else { return }
+            updateSources(sources.items + additions)
+        }
+        settings.removeCustomSource = { [weak self] source in
+            guard let self else { return }
+            updateSources(sources.items.filter { $0 != source })
+        }
     }
 
     @objc private func openSettings() { presentSettings(guide: false) }
@@ -368,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var canManageHiddenApps: Bool {
-        guard finderTrash == nil, !inGesture, surface == nil || presenting,
+        guard !settings.isChoosingCustomSource, finderTrash == nil, !inGesture, surface == nil || presenting,
               surface?.confirmation == nil, surface?.folderPanel == nil,
               surface?.appMenu.editor == nil, surface?.organizer.dragging != true else { return false }
         return collections.hasHiddenApps(in: surface?.catalog ?? catalog ?? [])
@@ -382,13 +418,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.target = self
             return item
         }
-        let key = shortcut.isEmpty ? "快捷键已占用" : shortcut
         if finderTrash != nil {
             menu.addItem(withTitle: "正在等待访达处理卸载…", action: nil, keyEquivalent: "")
-        } else {
-            entry((presenting ? "收起" : "打开") + " OldPad      \(key)", #selector(toggle))
+            menu.addItem(.separator())
         }
-        menu.addItem(.separator())
         let preferences = entry("设置…", #selector(openSettings))
         preferences.keyEquivalent = ","
         preferences.keyEquivalentModifierMask = .command
@@ -426,11 +459,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard confirmed, let self, let view, surface === view, presenting, !inGesture,
                   collections.recovery == recovery, finderTrash == nil else { return }
             guard !scanInFlight, catalog?.isEmpty == false else {
-                reportFailure("应用列表正在更新，请稍后重试。")
+                reportNotice("应用列表正在更新，请稍后重试。", kind: .info)
                 return
             }
             if collections.confirmRecovery() {
-                view.showNotice("已保存当前布局，原始记录已保留。")
+                reportNotice("已保存当前布局，原始记录已保留。", kind: .success)
                 scan(force: true)
             }
         }
@@ -462,23 +495,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    private func watchDirectories() {
-        for url in AppCatalog.roots {
-            let fd = open(url.path, O_EVTONLY)
-            guard fd >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-                eventMask: [.write, .delete, .rename], queue: .main)
-            source.setEventHandler { [weak self] in
-                guard let self else { return }
-                refreshTask?.cancel()
-                let task = DispatchWorkItem { [weak self] in self?.scan(force: true) }
-                refreshTask = task
-                DispatchQueue.main.asyncAfter(deadline: .now()+0.55, execute: task)
-            }
-            source.setCancelHandler { close(fd) }
-            source.resume()
-            watchers.append(source)
+    private func updateSources(_ entries: [CustomAppSource]) {
+        guard settings.page == .general, settings.window?.isVisible == true else { return }
+        let changed = sources.update(entries)
+        settings.customSourceError = sources.error
+        guard changed else { return }
+        settings.customSources = sources.items
+        settings.customIssues = settings.customIssues.filter { key, _ in sources.items.contains { $0.id == key } }
+        // The user can reopen the launcher before the replacement scan finishes.
+        catalog?.removeAll { !sources.includes($0) }
+        invalidatedScan = scanInFlight
+        scan(force: true)
+    }
+
+    @objc private func volumesChanged(_ notification: Notification) {
+        if !sources.items.isEmpty { scheduleScan() }
+    }
+
+    private func scheduleScan() {
+        refreshTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            self?.scan(force: true)
         }
+        refreshTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: task)
     }
 
     private func scan(force: Bool = false) {
@@ -489,29 +529,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         scanInFlight = true
         if settings.window != nil { settings.scanning = true }
-        #if !OLDPAD_QA
-        let persistHistory = collections.recovery == nil
-        #endif
+        let entries = sources.items
         scanQueue.async { [weak self] in
+            let monitor = AppSourceMonitor(sources: entries) { [weak self] in self?.scheduleScan() }
             #if OLDPAD_QA
-            let results = autoreleasepool { AppCatalog.scan() }
+            let defaults: UserDefaults? = nil
             #else
-            let results = autoreleasepool { AppCatalog.scan(defaults: .standard, persistHistory: persistHistory) }
+            let defaults = UserDefaults.standard
             #endif
+            let result = autoreleasepool { AppCatalog.discover(sources: entries, defaults: defaults) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 scanInFlight = false
-                // A snapshot begun before Finder confirmed removal could add
-                // a deleted icon back to the layout on an immediate reopen.
-                if scanPredatesRemoval {
-                    scanPredatesRemoval = false
+                // A source edit or Finder removal invalidates both the entries
+                // and the installation history captured before that change.
+                if invalidatedScan {
+                    invalidatedScan = false
                     needsRescan = false
                     scan(force: true)
                     return
                 }
+                sourceMonitor = monitor
+                if collections.recovery == nil { result.persistHistory() }
+                if settings.customIssues != result.issues { settings.customIssues = result.issues }
+                let results = result.apps
                 lastScan = CACurrentMediaTime()
                 let changed = catalog?.elementsEqual(results) {
-                    $0.url == $1.url && $0.name == $1.name &&
+                    $0.url == $1.url && $0.name == $1.name && $0.isCustom == $1.isCustom &&
                     $0.layoutID == $1.layoutID && $0.version == $1.version
                 } != true
                 catalog = results
@@ -546,7 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func targetScreen() -> NSScreen? {
+    func targetScreen() -> NSScreen? {
         #if OLDPAD_QA
         let builtIn = CommandLine.arguments.contains("--internal")
         if builtIn || CommandLine.arguments.contains("--external") {
@@ -579,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                            dim: wallpaper != nil, collections: collections)
         view.setGestureBanner(visible: settings.needsBanner)
         monitor.setDragDetection(true)
-        view.hasThreeFingerContact = { [weak monitor] in monitor?.hasThreeFingerContact == true }
+        view.activeDragContact = { [weak monitor] in monitor?.activeDragContact }
         view.onMenu = { [weak self] anchor in self?.showMenu(anchor) }
         view.onContextMenu = { [weak self, weak view] menu, point in
             guard let self, let view, surface === view, presenting, !inGesture else { return }
@@ -602,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self, let view, surface === view, presenting, finderTrash == nil else { return }
             uninstall(removal)
         }
-        view.onFailure = { [weak self] message in self?.reportFailure(message) }
+        view.onFailure = { [weak self] message in self?.reportNotice(message, kind: .warning) }
         view.onLaunchGroup = { [weak self, weak view] tile in
             guard let self, let view, surface === view else { return }
             if inMenu {
@@ -641,14 +685,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         surface?.zoom(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : visibility)
     }
 
-    @objc func toggle() {
+    func toggle() {
         dismissIfOffSpace()
         guard !inGesture, NSApp.modalWindow == nil else { return }
         setVisible(!presenting)
     }
 
+    private var canPresentLauncher: Bool {
+        #if canImport(Sparkle)
+        if settings.updates.launchingInstaller { return false }
+        #endif
+        return finderTrash == nil && !settings.isChoosingCustomSource
+    }
+
     func setVisible(_ show: Bool) {
-        guard ready, !show || finderTrash == nil else { return }
+        guard ready, !show || canPresentLauncher else { return }
         dismissIfOffSpace()
         inGesture = false
         if show { prepare() }
@@ -656,14 +707,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presenting = show
         panel?.setRefreshActive(show)
         if !show {
+            checkingLaunch = nil
             surface.confirmation?.cancel()
             surface.appMenu.finishEditing(commit: true)
             surface.organizer.cancel()
-        } else if let message = pendingFailure {
-            pendingFailure = nil
-            surface.showNotice(message)
+        } else if let pending = pendingNotice {
+            pendingNotice = nil
+            surface.showNotice(pending.message, kind: pending.kind)
         } else if let recovery = collections.recovery {
-            surface.showNotice(recovery.message)
+            surface.showNotice(recovery.message, kind: .warning)
         }
         panel?.ignoresMouseEvents = !show
         let start = visibility
@@ -677,6 +729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func dismiss(hideApp: Bool = true) {
+        checkingLaunch = nil
         panel?.setRefreshActive(false)
         transition.stop()
         monitor.setDragDetection(false)
@@ -715,7 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case .moved:
                 collections.didUninstall(removal.appID)
                 catalog?.removeAll { $0.appID == removal.appID }
-                scanPredatesRemoval = scanInFlight
+                invalidatedScan = scanInFlight
                 scan(force: true)
             case .cancelled: break
             case .failed(let message):
@@ -744,9 +797,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let plan = groupLauncher.plan(confirmed ?? current.apps)
         if plan.missing > 0 { scan() }
         guard !plan.apps.isEmpty else {
-            if plan.missing > 0 { reportFailure("分组中的部分应用已不可用，正在刷新应用列表。") }
-            else if plan.pending > 0 { reportFailure("该分组中的应用已在运行或正在启动。") }
-            else { reportFailure("该分组中的应用均已运行。") }
+            if plan.missing > 0 { reportNotice("分组中的部分应用已不可用，正在刷新应用列表。", kind: .warning) }
+            else if plan.pending > 0 { reportNotice("该分组中的应用已在运行或正在启动。", kind: .info) }
+            else { reportNotice("该分组中的应用均已运行。", kind: .info) }
             return
         }
         if confirmed == nil && plan.requiresConfirmation {
@@ -775,7 +828,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func launch(_ app: AppEntry) {
-        guard presenting, surface?.confirmation == nil else { return }
+        guard presenting, let view = surface, view.confirmation == nil else { return }
+        checkingLaunch = nil
+        guard app.isCustom else { openApplication(app); return }
+
+        // A removable volume can disappear while its icon is still visible.
+        // Validate off the main thread before dismissing the launcher.
+        let token = UUID()
+        checkingLaunch = token
+        let query = view.query
+        let folder = view.folderPanel.map(ObjectIdentifier.init)
+        let finish: (Bool) -> Void = { [weak self, weak view] valid in
+            guard let self, checkingLaunch == token else { return }
+            checkingLaunch = nil
+            guard let view, surface === view, presenting, !inMenu, !inGesture,
+                  view.confirmation == nil, !view.organizer.dragging, view.appMenu.editor == nil,
+                  view.query == query, view.folderPanel.map(ObjectIdentifier.init) == folder else { return }
+            guard valid, sources.includes(app),
+                  catalog?.contains(where: { $0.appID == app.appID && $0.url == app.url && $0.version == app.version }) == true
+            else {
+                reportNotice("“\(app.name)”暂时不可用，请检查应用位置或磁盘连接。", kind: .warning)
+                scan(force: true)
+                return
+            }
+            openApplication(app)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let valid = AppCatalog.isCurrentCustomApp(app)
+            DispatchQueue.main.async { finish(valid) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(false) }
+    }
+
+    private func openApplication(_ app: AppEntry) {
         setVisible(false)
         NSWorkspace.shared.openApplication(at: app.url, configuration: ApplicationActions.launchConfiguration()) { [weak self] _, error in
             guard let error else { return }
@@ -790,50 +875,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         reportFailure("无法打开“\(app.name)”。\(error.localizedDescription)")
     }
 
-    // An asynchronous failure can outlive its panel. Never bring the launcher
-    // forward for a message or attach it to a window that is fading out.
     func reportFailure(_ message: String) {
+        reportNotice(message, kind: .error)
+    }
+
+    // An asynchronous result can outlive its panel. Keep the latest message
+    // and its kind without opening the launcher or interrupting a transition.
+    private func reportNotice(_ message: String, kind: NoticeKind) {
         noticeGeneration += 1
         guard presenting, !inGesture, let surface else {
-            pendingFailure = message
+            pendingNotice = (message, kind)
             return
         }
-        surface.showNotice(message)
-    }
-}
-
-/// AppKit can order a nonactivating panel's menus on the app's desktop, or
-/// under the launcher even when both windows report the same active Space.
-@MainActor
-private final class LauncherMenuHost: NSObject, NSMenuDelegate {
-    private let panel: LauncherPanel
-    private let existing: Set<ObjectIdentifier>
-    private var attached: [NSWindow] = []
-
-    init(panel: LauncherPanel) {
-        self.panel = panel
-        existing = Set(NSApp.windows.filter { $0.isVisible && $0.level == .popUpMenu }.map(ObjectIdentifier.init))
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        for item in menu.items { item.submenu?.delegate = self }
-        // AppKit creates the window after this callback, while tracking the menu.
-        RunLoop.main.perform(inModes: [.eventTracking, .default]) { [weak self] in
-            MainActor.assumeIsolated { self?.attachPopups() }
-        }
-    }
-
-    private func attachPopups() {
-        guard panel.isVisible, panel.isOnActiveSpace else { return }
-        for window in NSApp.windows where window.level == .popUpMenu && window.isVisible &&
-            window.parent == nil && !window.ignoresMouseEvents &&
-            !existing.contains(ObjectIdentifier(window)) && window.frame.intersects(panel.frame) {
-            panel.addChildWindow(window, ordered: .above)
-            attached.append(window)
-        }
-    }
-
-    func detach() {
-        for window in attached where window.parent === panel { panel.removeChildWindow(window) }
+        surface.showNotice(message, kind: kind)
     }
 }

@@ -26,6 +26,10 @@ private final class FlagTestDefaults: UserDefaults {
 @MainActor
 struct PageInteractionTest {
     static func main() async {
+        if CommandLine.arguments.contains("--feedback-only") {
+            checkGestureBanner()
+            return
+        }
         if CommandLine.arguments.contains("--grid-insertion") {
             await checkGridDwell()
             await checkPreviewTargets()
@@ -98,14 +102,14 @@ struct PageInteractionTest {
         func lift(_ slot: Int = 0) {
             let tile = root.tile(at: root.currentRange.lowerBound + slot)!
             tile.iconView.bitmap = image
-            surface.hasThreeFingerContact = { true }
+            surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             let point = geo.center(slot)
             root.mouseDown(with: event(.leftMouseDown, point))
             drag(point)
-            surface.hasThreeFingerContact = { false }
             precondition(surface.organizer.dragging)
         }
         func release(_ point: CGPoint) {
+            surface.activeDragContact = { nil }
             precondition(surface.organizer.route(event(.leftMouseUp, point)))
             precondition(!surface.organizer.dragging)
         }
@@ -336,7 +340,7 @@ struct PageInteractionTest {
             AppEntry(url: URL(fileURLWithPath: "/tmp/Shortcut\($0).app"), name: "Shortcut\($0)", bundleID: "shortcut.\($0)")
         }
         root.onPress = { _ in preconditionFailure("Unexpected launch while managing shortcuts") }
-        surface.hasThreeFingerContact = { true }
+        surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         surface.refresh(apps)
         let small = store.combine(apps[2], with: apps[1])!
         let large = store.combine(apps[4], with: apps[3])!
@@ -446,7 +450,7 @@ struct PageInteractionTest {
         print("Shared rename and restore require confirmation and ignore obsolete buttons")
 
         // The source, another folder, and the root icon all have the same URL.
-        // A successful drop must open the *new* group and land on the moving ID.
+        // A quick drop must land in the new, closed group using the moving ID.
         func dragMember(to destination: Tile) {
             let tile = group(large).members.last!
             tile.iconView.bitmap = image
@@ -462,9 +466,9 @@ struct PageInteractionTest {
         precondition(group(large).members.last!.item.app?.iconID == developer)
         let target = root.layout.items.firstIndex { $0.app?.appID == apps[5].appID }!
         dragMember(to: root.tile(at: target)!)
-        let pair = surface.folderPanel!.folder!
+        precondition(surface.folderPanel == nil && !surface.content.isHidden)
+        let pair = root.entry(at: target)!.folder!
         precondition(pair.apps.first?.appID == apps[5].appID && pair.apps.last?.iconID == developer)
-        surface.folderPanel!.onClose?()
         precondition(group(small).item.folder!.apps.last?.iconID == office)
         precondition(root.entry(at: 0)?.app?.iconID == initial)
         perform(menu(root.tile(at: 0)!), remove)
@@ -541,6 +545,13 @@ struct PageInteractionTest {
     }
 
     private static func checkGestureBanner() {
+        for visible in [true, false] {
+            let normal = PanelNotice.transition(visible: visible, reduceMotion: false)
+            let reduced = PanelNotice.transition(visible: visible, reduceMotion: true)
+            precondition(normal.duration == (visible ? 0.2 : 0.15) && reduced.duration == normal.duration)
+            precondition(normal.animations?.compactMap { ($0 as? CABasicAnimation)?.keyPath } == ["opacity", "position.y"])
+            precondition(reduced.animations?.compactMap { ($0 as? CABasicAnimation)?.keyPath } == ["opacity"])
+        }
         for (w, h, dock) in [(640, 480, 0), (800, 600, 78), (960, 640, 0), (1024, 768, 78),
                              (1280, 720, 78), (1512, 982, 0), (1920, 1080, 80), (2560, 1440, 0)] {
             let size = CGSize(width: w, height: h)
@@ -549,7 +560,7 @@ struct PageInteractionTest {
             precondition(area.width >= GestureBanner.minimumWidth)
             let banner = GestureBanner(area: area)
             precondition(area.contains(banner.frame) && banner.frame.midY == geo.search.midY)
-            precondition(banner.frame.minX == geo.search.maxX + 24)
+            precondition(banner.frame.minX == geo.search.maxX + 32 && area.maxX == size.width - 16)
             if area.width >= 400 {
                 precondition(banner.frame.height == 36 && banner.frame.width < area.width)
             }
@@ -565,8 +576,10 @@ struct PageInteractionTest {
             let short = "短提示"
             let noSpace = CollectionStore.ResizeFailure.noSpace.rawValue
             var shortWidth: CGFloat = 0
-            for text in [short, noSpace, String(repeating: "长错误消息", count: 60)] {
-                let notice = PanelNotice(text)
+            let examples: [(String, NoticeKind)] = [(short, .success), (noSpace, .warning),
+                                                     (String(repeating: "长错误消息", count: 60), .error)]
+            for (text, kind) in examples {
+                let notice = PanelNotice(text, kind: kind)
                 notice.place(in: area, avoiding: nil)
                 precondition(area.contains(notice.frame) && notice.frame.midY == geo.search.midY)
                 let original = notice.frame
@@ -581,7 +594,7 @@ struct PageInteractionTest {
                     precondition(original.maxX == area.maxX && original.height > 36)
                 }
                 precondition(notice.hitTest(CGPoint(x: notice.frame.midX, y: notice.frame.midY)) == nil)
-                precondition(notice.message == text)
+                precondition(notice.message == text && notice.kind == kind)
                 let title = CGRect(x: size.width / 2 - 220, y: geo.search.minY, width: 440, height: 36)
                 notice.place(in: area, avoiding: title)
                 precondition(area.contains(notice.frame) && !title.intersects(notice.frame))
@@ -713,7 +726,7 @@ struct PageInteractionTest {
             AppEntry(url: URL(fileURLWithPath: "/tmp/Gap\($0).app"), name: "Gap\($0)", bundleID: "gap.\($0)")
         }
         surface.refresh(apps)
-        surface.hasThreeFingerContact = { true }
+        surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         func wait(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
         func gap(_ i: Int) -> CGPoint {
             let a = geo.center(i - 1), b = geo.center(i)
@@ -746,8 +759,9 @@ struct PageInteractionTest {
         await wait(350)
         precondition(root.tile(at: 7)?.frame == geo.tile(7))
         send(.leftMouseUp, geo.center(7))
-        precondition(surface.folderPanel?.folder?.apps.map(\.url) == [apps[7].url, apps[6].url])
-        print("Crossing from #7 to #8 preserves the target and creates the intended folder")
+        precondition(surface.folderPanel == nil && !surface.content.isHidden)
+        precondition(root.entry(at: 6)?.folder?.apps.map(\.url) == [apps[7].url, apps[6].url])
+        print("Crossing from #7 to #8 creates the intended folder without opening it")
         surface.organizer.reset()
         surface.refresh(apps)
 
@@ -788,8 +802,8 @@ struct PageInteractionTest {
         let apps = (0..<12).map {
             AppEntry(url: URL(fileURLWithPath: "/tmp/Preview\($0).app"), name: "Preview\($0)", bundleID: "preview.\($0)")
         }
-        // A is a standalone app, a small group, then a 2x2 group.
-        for count in [1, 2, 4] {
+        // Exercise both a visible thumbnail and a drop beyond the first nine members.
+        for count in [1, 2, 4, 9] {
             let surface = Surface(geo: geo, icons: IconBank(), page: 0, backdrop: image, dim: false)
             let window = TestWindow(contentRect: surface.bounds, styleMask: .borderless, backing: .buffered, defer: true)
             window.contentView = surface
@@ -803,7 +817,7 @@ struct PageInteractionTest {
                 if large { precondition(store.resize(id, large: true) == nil) }
                 surface.refresh(apps)
             }
-            surface.hasThreeFingerContact = { true }
+            surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
                 NSEvent.mouseEvent(with: type, location: surface.convert(point, to: nil), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
@@ -893,7 +907,7 @@ struct PageInteractionTest {
             move(destination)
             precondition(shifted.frame.origin == geo.tile(2, large: large).origin)
             precondition(shifted.iconView.frame == iconFrame)
-            if count == 2 {
+            if count > 1 && !large {
                 precondition(surface.subviews.count == views && layer.shadowOpacity > 0)
                 let scale = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.0 : 1.10
                 precondition(layer.transform.m11 == scale && layer.transform.m22 == scale)
@@ -901,10 +915,25 @@ struct PageInteractionTest {
                 precondition(hasOriginalAppearance())
                 if count == 1 { precondition(surface.subviews.count == views + 1) }
             }
+            let lifted = surface.subviews.last!
             precondition(surface.organizer.route(event(.leftMouseUp, destination)))
             precondition(hasOriginalAppearance())
             let expected = Array(apps.prefix(count)) + [apps[count + 1]]
             precondition(root.entry(at: 1)?.folder?.apps.map(\.url) == expected.map(\.url))
+            if !large {
+                precondition(surface.folderPanel == nil && !surface.content.isHidden)
+                precondition(root.tile(at: 1)?.alphaValue == 1)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    let layer = lifted.layer!
+                    precondition(layer.animation(forKey: "transform") != nil && layer.transform.m11 < 0.3)
+                    precondition(lifted.alphaValue == (count == 9 ? 0 : 1))
+                }
+                try? await Task.sleep(nanoseconds: 820_000_000)
+                precondition(surface.folderPanel == nil && !surface.organizer.dragging)
+                precondition(lifted.superview == nil && root.tile(at: 1)?.iconReady == true)
+                precondition(store.grid(apps)[1].folder?.apps.map(\.iconID) == expected.map(\.iconID))
+                print("Quick drop of member \(count + 1) keeps the folder closed past the hover deadline")
+            }
         }
         print("Shifted apps, small groups and large groups release old cells and accept drops at their new locations")
     }
@@ -924,13 +953,13 @@ struct PageInteractionTest {
         let id = store.combine(apps[1], with: apps[0])!
         store.rename(id, to: "Pair")
         surface.refresh(apps)
-        surface.hasThreeFingerContact = { true }
+        surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         let outside = CGPoint(x: geo.search.midX, y: geo.search.midY)
         func send(_ type: NSEvent.EventType, _ point: CGPoint) {
             let event = NSEvent.mouseEvent(with: type, location: surface.convert(point, to: nil), modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
                 eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
-            if type == .leftMouseDown { surface.folderPanel!.deck.mouseDown(with: event) }
+            if type == .leftMouseDown { (surface.folderPanel?.deck ?? root).mouseDown(with: event) }
             else { precondition(surface.organizer.route(event)) }
         }
         func pause(_ ms: UInt64) async {
@@ -951,6 +980,41 @@ struct PageInteractionTest {
             precondition(surface.folderPanel == nil && root.entry(at: 0)?.url == apps[1].url)
             precondition(root.tile(at: 0)?.iconReady == true && store.folderID(containing: apps[0]) == id)
         }
+        let touch = ThreeFingerSource.ViewContact()
+        touch.update(three: true)
+        let start = touch.began
+        touch.cancel()
+        precondition(!touch.touching && start != nil && touch.began == start,
+                     "AppKit takeover stops new pickups without signalling physical release")
+        touch.update(three: false)
+        precondition(touch.began == nil, "Ending the touch invalidates the current dwell")
+        // Re-touch on the same target both before and after the original deadline.
+        // No further movement is needed after the first drag event on re-touch.
+        func resumeOverFirstSlot(after gap: UInt64) async {
+            var fingers: ThreeFingerContact? = ThreeFingerContact(device: 1, began: ProcessInfo.processInfo.systemUptime)
+            surface.activeDragContact = { fingers }
+            root.tile(at: 1)!.iconView.bitmap = image
+            send(.leftMouseDown, geo.center(1))
+            send(.leftMouseDragged, geo.center(0))
+            await pause(200)
+            fingers = nil
+            await pause(gap)
+            precondition(surface.folderPanel == nil && surface.organizer.dragging)
+            fingers = ThreeFingerContact(device: 1, began: ProcessInfo.processInfo.systemUptime)
+            send(.leftMouseDragged, geo.center(0))
+            await pause(480)
+            precondition(surface.folderPanel == nil)
+            await pause(370)
+        }
+        for gap in [UInt64(220), 750] {
+            await resumeOverFirstSlot(after: gap)
+            precondition(surface.folderPanel?.folder?.id == id && store.folderID(containing: apps[2]) == nil)
+            surface.organizer.cancel()
+            await pause(300)
+            precondition(surface.folderPanel == nil && !surface.organizer.dragging)
+        }
+        print("Re-touch over the same folder starts a fresh dwell on either side of the original deadline")
+        surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         root.onOpenFolder?(root.entry(at: 0)!.folder!)
         let original = surface.folderPanel!
         let inside = original.deck.convert(original.deck.geo.center(0), to: surface)
@@ -1008,8 +1072,10 @@ struct PageInteractionTest {
         send(.leftMouseUp, geo.center(0))
         let restored = store.grid(apps).first!.folder!
         precondition(restored.id == id && restored.title == "Pair" && restored.apps.map(\.url) == [apps[1].url, apps[0].url])
+        precondition(surface.folderPanel == nil)
         print("Stationary and moving exits, preview entry, re-entry and rejoining the original folder passed")
 
+        root.onOpenFolder?(restored)
         beginExit()
         let gap = CGPoint(x: (geo.center(0).x + geo.center(1).x) / 2, y: geo.center(0).y)
         send(.leftMouseUp, gap)
@@ -1018,6 +1084,17 @@ struct PageInteractionTest {
         precondition(root.entry(at: 0)?.url == apps[0].url && root.entry(at: 1)?.url == apps[1].url)
         precondition(store.folderID(containing: apps[1]) == nil)
         print("A release during the delay commits the actual grid gap once")
+
+        // The first two slots are standalone again. Re-touch, wait for the
+        // one-app preview, then release to commit and keep the new group open.
+        await resumeOverFirstSlot(after: 220)
+        precondition(surface.folderPanel?.folder?.apps.map(\.url) == [apps[0].url])
+        precondition(store.folderID(containing: apps[1]) == nil)
+        surface.activeDragContact = { nil }
+        send(.leftMouseUp, geo.center(0))
+        precondition(surface.folderPanel?.folder?.apps.map(\.url) == [apps[0].url, apps[1].url])
+        precondition(surface.folderPanel?.folder?.id == store.folderID(containing: apps[1]))
+        print("Re-touch over an app restarts the dwell and releasing after preview keeps the new group open")
     }
 
     static func checkLargeGroups() async {
@@ -1079,13 +1156,13 @@ struct PageInteractionTest {
             precondition(surface.organizer.route(event(.leftMouseDragged, point)))
         }
         func lift(_ tile: Tile, at point: CGPoint? = nil) {
-            surface.hasThreeFingerContact = { true }
+            surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
             if !tile.item.isLarge { tile.iconView.bitmap = image }
             let p = point ?? center(tile)
             precondition(root.tile(near: p) === tile)
             root.mouseDown(with: event(.leftMouseDown, p))
             move(p)
-            surface.hasThreeFingerContact = { false }
+            surface.activeDragContact = { nil }
             precondition(surface.organizer.dragging)
         }
         func release(_ p: CGPoint) {
