@@ -59,34 +59,54 @@ struct AppSources {
 /// schedule a follow-up. Reopening descriptors also follows atomic replacements.
 final class AppSourceMonitor {
     private var watches = [DispatchSourceFileSystemObject]()
+    private var paths = Set<String>()
+    private let changed: @MainActor () -> Void
+    private(set) var pendingInstallations = Set<String>()
 
     init(sources: [CustomAppSource], changed: @escaping @MainActor () -> Void) {
-        var paths = Set<String>()
-        func watch(_ path: String, missing: Bool = false) {
-            guard !paths.contains(path) else { return }
-            let fd = open(path, O_EVTONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
-            guard fd >= 0 else {
-                // A missing node cannot publish its own return. Watch only
-                // the enclosing directory and never scan its other contents.
-                if !missing && errno == ENOENT {
-                    let parent = (path as NSString).deletingLastPathComponent
-                    if parent != "/" { watch(parent, missing: true) }
-                }
-                return
+        self.changed = changed
+        for root in AppCatalog.roots { watch(root.path) }
+        for source in sources { watch(source.id, watchParentIfMissing: true) }
+    }
+
+    // A root directory does not report writes inside an existing package.
+    // Observe only unfinished installs, including a final chmod on the binary.
+    // The next accepted scan releases these watches once the app is ready.
+    func watchInstallation(_ package: URL, executable: URL?) {
+        // Track the stage as well as the package. The executable can appear
+        // after Info.plist, and gain execute permission in a later operation.
+        guard pendingInstallations.insert(executable?.path ?? package.path).inserted else { return }
+        // Monitors overlap during a scan. Leave at least half the process's
+        // descriptors for other work even with many permanently broken bundles.
+        guard watches.count + 5 <= Int(getdtablesize()) / 4 else { return }
+        let contents = package.appendingPathComponent("Contents", isDirectory: true)
+        watch(package.path)
+        watch(contents.path)
+        watch(contents.appendingPathComponent("Info.plist").path, directory: false)
+        watch(contents.appendingPathComponent("MacOS").path)
+        if let executable { watch(executable.path, directory: false) }
+    }
+
+    private func watch(_ path: String, directory: Bool = true, watchParentIfMissing: Bool = false) {
+        guard !paths.contains(path) else { return }
+        let fd = open(path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW | (directory ? O_DIRECTORY : 0))
+        guard fd >= 0 else {
+            // A missing custom source cannot publish its own return.
+            if watchParentIfMissing && errno == ENOENT {
+                let parent = (path as NSString).deletingLastPathComponent
+                if parent != "/" { watch(parent) }
             }
-            paths.insert(path)
-            let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-                eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .main)
-            watcher.setEventHandler { [weak self] in
-                guard self != nil else { return }
-                MainActor.assumeIsolated { changed() }
-            }
-            watcher.setCancelHandler { close(fd) }
-            watcher.resume()
-            watches.append(watcher)
+            return
         }
-        for root in AppCatalog.roots { watch(root.path, missing: true) }
-        for source in sources { watch(source.id) }
+        paths.insert(path)
+        let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .main)
+        watcher.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.changed() }
+        }
+        watcher.setCancelHandler { close(fd) }
+        watcher.resume()
+        watches.append(watcher)
     }
 
     deinit { watches.forEach { $0.cancel() } }

@@ -1,46 +1,116 @@
 import AppKit
 import QuartzCore
 
-final class PageDots: TopView {
-    var onPick: ((Int) -> Void)?
-    private var count = 0
-    private var current = 0
-    private var spacing: CGFloat = 16
+// The launcher's wallpaper and labels use dark Aqua. Only the controls
+// should track the window's system appearance, including changes while open.
+private final class LauncherCapsule: TopView {
+    private var appearanceObservation: NSKeyValueObservation?
 
-    func refresh(_ page: Int, count: Int, geo: GridGeometry, animate: Bool) {
-        self.count = count
-        current = page
-        isHidden = count < 2
-        spacing = min(16, (geo.size.width - 32) / CGFloat(count))
-        let width = CGFloat(count) * spacing
-        frame = CGRect(x: (geo.size.width - width) / 2, y: (geo.dotY - 16).rounded(), width: width, height: 32)
-        needsDisplay = true
-        // Start before the final Metal frame. Only the small page indicator
-        // keeps animating while the pointer returns to the static grid.
-        layer?.removeAnimation(forKey: "pageChange")
-        guard animate, count > 1, !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              let rate = window?.screen?.maximumFramesPerSecond, rate > 60 else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.8
-        fade.toValue = 1
-        fade.duration = 0.8
-        let hz = Float(rate)
-        fade.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
-        layer?.add(fade, forKey: "pageChange")
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        for i in 0..<count {
-            let r = min(4, spacing * 0.32)
-            let x = (CGFloat(i) + 0.5) * spacing
-            NSColor.white.withAlphaComponent(i == current ? 0.98 : 0.32).setFill()
-            NSBezierPath(ovalIn: CGRect(x: x-r, y: 16-r, width: 2*r, height: 2*r)).fill()
+    init(frame: CGRect, content: TopView) {
+        super.init(frame: frame)
+        content.frame = bounds
+        content.autoresizingMask = [.width, .height]
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView(frame: bounds)
+            glass.autoresizingMask = [.width, .height]
+            glass.style = .regular
+            glass.cornerRadius = bounds.height / 2
+            glass.contentView = content
+            addSubview(glass)
+        } else {
+            let effect = NSVisualEffectView(frame: bounds)
+            effect.autoresizingMask = [.width, .height]
+            effect.blendingMode = .withinWindow
+            effect.material = .popover
+            effect.state = .active
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = bounds.height / 2
+            effect.layer?.masksToBounds = true
+            effect.addSubview(content)
+            addSubview(effect)
         }
     }
 
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        appearanceObservation = window?.observe(\.effectiveAppearance, options: [.initial]) { [weak self] window, _ in
+            MainActor.assumeIsolated { self?.appearance = window.effectiveAppearance }
+        }
+    }
+}
+
+final class PageDots: TopView {
+    // Draw the stationary dots together. Move only the selection over them.
+    private final class Marks: TopView {
+        var count = 1
+        var spacing: CGFloat = 16
+
+        override func draw(_ dirtyRect: NSRect) {
+            let radius = min(4, spacing * 0.32)
+            (count == 1 ? NSColor.labelColor : .tertiaryLabelColor).setFill()
+            for i in 0..<count {
+                let x = bounds.midX + (CGFloat(i) - CGFloat(count - 1) / 2) * spacing
+                NSBezierPath(ovalIn: CGRect(x: x - radius, y: bounds.midY - radius,
+                                            width: 2 * radius, height: 2 * radius)).fill()
+            }
+        }
+    }
+
+    var onPick: ((Int) -> Void)?
+    private let marks = Marks()
+    private let selection = Marks()
+    private var current = 0
+    private static let padding: CGFloat = 8
+    private lazy var capsule: LauncherCapsule = {
+        let view = LauncherCapsule(frame: bounds.insetBy(dx: 0, dy: 3), content: marks)
+        selection.wantsLayer = true
+        marks.addSubview(selection)
+        addSubview(view)
+        return view
+    }()
+
+    func refresh(_ page: Int, count: Int, geo: GridGeometry, animate: Bool) {
+        let transition = animate && !isHidden && count == marks.count && current != page
+        isHidden = count < 2
+        current = page
+        guard !isHidden else {
+            selection.layer?.removeAnimation(forKey: "position.x")
+            return
+        }
+        let spacing = min(16, (geo.size.width - 32) / CGFloat(count))
+        let width = CGFloat(count) * spacing + 2 * Self.padding
+        frame = CGRect(x: (geo.size.width - width) / 2, y: (geo.dotY - 16).rounded(), width: width, height: 32)
+        capsule.frame = bounds.insetBy(dx: 0, dy: 3)
+        if marks.count != count || marks.spacing != spacing {
+            marks.count = count
+            marks.spacing = spacing
+            selection.spacing = spacing
+            marks.needsDisplay = true
+            selection.needsDisplay = true
+        }
+
+        guard let layer = selection.layer else { return }
+        let start = (layer.presentation() ?? layer).position.x
+        let x = Self.padding + (CGFloat(page) + 0.5) * spacing
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "position.x")
+        selection.frame = CGRect(x: x - 4, y: capsule.bounds.midY - 4, width: 8, height: 8)
+        if transition && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            GridMotion.animate(selection, key: "position.x", from: start, to: layer.position.x, duration: 0.20)
+        }
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
     override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        onPick?(Int(p.x / spacing))
+        let x = convert(event.locationInWindow, from: nil).x - Self.padding
+        onPick?(min(marks.count - 1, max(0, Int(x / marks.spacing))))
     }
 }
 
@@ -152,15 +222,10 @@ final class Surface: TopView, NSTextFieldDelegate {
     }
 
     private func makeSearch(at rect: CGRect) {
-        let pill = TopView(frame: rect)
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 18
-        pill.layer?.borderColor = NSColor.white.withAlphaComponent(0.43).cgColor
-        pill.layer?.borderWidth = 1
-        pill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        let pill = TopView(frame: CGRect(origin: .zero, size: rect.size))
         let icon = NSImageView(frame: CGRect(x: 12, y: 10, width: 16, height: 16))
         icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        icon.contentTintColor = NSColor.white.withAlphaComponent(0.78)
+        icon.contentTintColor = .secondaryLabelColor
         pill.addSubview(icon)
 
         let menuFrame = CGRect(x: rect.width - 36, y: 3, width: 30, height: 30)
@@ -170,9 +235,10 @@ final class Surface: TopView, NSTextFieldDelegate {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 15)
-        field.textColor = .white
+        field.textColor = .labelColor
         field.placeholderAttributedString = NSAttributedString(string: "搜索", attributes: [
-            .foregroundColor: NSColor.white.withAlphaComponent(0.68), .font: NSFont.systemFont(ofSize: 15)
+            .foregroundColor: NSColor.placeholderTextColor.withAlphaComponent(0.42),
+            .font: NSFont.systemFont(ofSize: 15)
         ])
         field.cell?.usesSingleLineMode = true
         field.isAutomaticTextCompletionEnabled = false
@@ -182,11 +248,12 @@ final class Surface: TopView, NSTextFieldDelegate {
         let more = SearchMenuButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多")!,
                                     target: self, action: #selector(options(_:)))
         more.isBordered = false
-        more.contentTintColor = NSColor.white.withAlphaComponent(0.84)
+        more.wantsLayer = true
+        more.contentTintColor = .labelColor
         more.frame = menuFrame
         more.toolTip = "OldPad 菜单"
         pill.addSubview(more)
-        content.addSubview(pill)
+        content.addSubview(LauncherCapsule(frame: rect, content: pill))
     }
 
     private var canOpenSettings: Bool {
@@ -222,8 +289,9 @@ final class Surface: TopView, NSTextFieldDelegate {
     }
 
     @objc private func options(_ sender: NSButton) {
-        guard confirmation == nil, folderPanel == nil else { return }
-        onMenu?(sender)
+        guard confirmation == nil, folderPanel == nil, let onMenu else { return }
+        GridMotion.menuPress(sender, scale: 0.86)
+        onMenu(sender)
         if confirmation == nil && folderPanel == nil { window?.makeFirstResponder(field) }
     }
 
@@ -254,7 +322,7 @@ final class Surface: TopView, NSTextFieldDelegate {
     }
 
     func layoutNotice() {
-        notice?.place(in: deck.geo.feedbackArea, avoiding: folderPanel?.titleField.frame)
+        notice?.place(in: deck.geo.feedbackArea, avoiding: folderPanel?.titleFrame)
     }
 
     func showNotice(_ text: String, kind: NoticeKind = .warning) {
@@ -514,8 +582,8 @@ final class LauncherPanel: NSPanel {
         super.init(contentRect: screen.frame, styleMask: style, backing: .buffered, defer: false)
         becomesKeyOnlyIfNeeded = false
         isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
+        isOpaque = true
+        backgroundColor = .black
         hasShadow = false
         hidesOnDeactivate = false
         isMovable = false

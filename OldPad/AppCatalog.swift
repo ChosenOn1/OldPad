@@ -258,12 +258,16 @@ enum AppCatalog {
         let persistHistory: () -> Void
     }
 
-    static func discover(sources: [CustomAppSource], defaults: UserDefaults?) -> ScanResult {
-        discover(roots: roots, additional: supplemental, sources: sources, defaults: defaults)
+    typealias WatchInstallation = (_ package: URL, _ executable: URL?) -> Void
+
+    static func discover(sources: [CustomAppSource], defaults: UserDefaults?,
+                         watchInstallation: WatchInstallation? = nil) -> ScanResult {
+        discover(roots: roots, additional: supplemental, sources: sources, defaults: defaults,
+                 watchInstallation: watchInstallation)
     }
 
     static func discover(roots: [URL], additional: [URL] = [], sources: [CustomAppSource],
-                         defaults: UserDefaults? = nil) -> ScanResult {
+                         defaults: UserDefaults? = nil, watchInstallation: WatchInstallation? = nil) -> ScanResult {
         let snapshot = defaults.map(HistorySnapshot.init)
         let manager = FileManager.default
         var byPath = [String: Candidate]()
@@ -277,8 +281,15 @@ enum AppCatalog {
             else if app.isCustom || (try? app.url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return }
             byPath[path] = app
         }
+        func inspect(_ url: URL, custom: Bool) -> Candidate? {
+            autoreleasepool {
+                entry(url, preferences: preferences, isCustom: custom) { executable in
+                    watchInstallation?(url, executable)
+                }
+            }
+        }
         func addDefault(_ url: URL) {
-            if let app = autoreleasepool(invoking: { entry(url, preferences: preferences) }) { add(app) }
+            if let app = inspect(url, custom: false) { add(app) }
         }
         for root in roots {
             guard let entries = manager.enumerator(at: root, includingPropertiesForKeys: [],
@@ -302,7 +313,7 @@ enum AppCatalog {
         }
         additional.forEach(addDefault)
         for source in sources {
-            issues[source.id] = scanCustom(source, preferences: preferences, add: add)
+            issues[source.id] = scanCustom(source, inspect: { inspect($0, custom: true) }, add: add)
         }
         var history = snapshot?.records ?? [:]
         var apps = [AppEntry]()
@@ -322,7 +333,7 @@ enum AppCatalog {
         return ScanResult(apps: apps, issues: issues, persistHistory: snapshot?.prepareWrite(history) ?? {})
     }
 
-    private static func scanCustom(_ source: CustomAppSource, preferences: [Locale.Language],
+    private static func scanCustom(_ source: CustomAppSource, inspect: (URL) -> Candidate?,
                                    add: (Candidate) -> Void) -> String? {
         let isApp = source.kind == .app
         let missing = isApp ? "找不到应用" : "找不到文件夹"
@@ -336,7 +347,7 @@ enum AppCatalog {
             guard values.isDirectory == true else { return missing }
             guard values.isReadable != false else { return "没有访问权限" }
             if isApp {
-                guard let app = customEntry(url, preferences: preferences) else { return "应用不可用" }
+                guard let app = inspect(url) else { return "应用不可用" }
                 add(app)
             } else {
                 guard values.isPackage != true, url.pathExtension.lowercased() != "app",
@@ -347,7 +358,7 @@ enum AppCatalog {
                                                                        options: .skipsHiddenFiles)
                 let apps = items.filter { $0.pathExtension.lowercased() == "app" }
                 for child in apps.sorted(by: { $0.path < $1.path }) {
-                    if let app = autoreleasepool(invoking: { customEntry(child, preferences: preferences) }) { add(app) }
+                    if let app = inspect(child) { add(app) }
                 }
             }
             return nil
@@ -362,7 +373,7 @@ enum AppCatalog {
         }
     }
 
-    private static func customEntry(_ url: URL, preferences: [Locale.Language]) -> Candidate? {
+    private static func validCustomURL(_ url: URL) -> URL? {
         // The picker saves resolved paths. Never follow a replacement link or
         // an unselected link inside a custom folder to another installation.
         guard url.pathExtension.lowercased() == "app", !url.lastPathComponent.hasPrefix("."),
@@ -371,13 +382,13 @@ enum AppCatalog {
               values.isDirectory == true, values.isHidden != true else { return nil }
         // A directory listing can return /private/var where the picker
         // returned /var. Keep one URL when either source is later removed.
-        return entry(url.standardizedFileURL, preferences: preferences, isCustom: true)
+        return url.standardizedFileURL
     }
 
     static func isCurrentCustomApp(_ app: AppEntry) -> Bool {
         var url = app.url
         url.removeAllCachedResourceValues()
-        guard app.isCustom, let current = customEntry(url, preferences: []) else { return false }
+        guard app.isCustom, let current = entry(url, preferences: [], isCustom: true) else { return false }
         return current.bundleID == app.bundleID && current.installation.version == app.version
     }
 
@@ -426,12 +437,13 @@ enum AppCatalog {
         }
     }
 
-    private static func entry(_ url: URL, preferences: [Locale.Language], isCustom: Bool = false) -> Candidate? {
-        // Read current metadata even when Foundation has cached a bundle at this URL.
-        guard let bundle = Bundle(url: url),
-              let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any],
-              let executable = bundle.executableURL, FileManager.default.isExecutableFile(atPath: executable.path)
-        else { return nil }
+    private static func entry(_ source: URL, preferences: [Locale.Language], isCustom: Bool,
+                              incomplete: (URL?) -> Void = { _ in }) -> Candidate? {
+        guard let url = isCustom ? validCustomURL(source) : source else { return nil }
+        // Bundle can retain an empty or obsolete executableURL for the lifetime of
+        // the launcher if Finder was still copying the package on the first scan.
+        guard let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any], !info.isEmpty
+        else { incomplete(nil); return nil }
         let id = (info["CFBundleIdentifier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let identifier = id.lowercased()
         if identifier == "com.apple.apps.launcher" || identifier == "local.lightpad.launcher"
@@ -441,6 +453,24 @@ enum AppCatalog {
             if let flag = info[key] as? NSNumber, flag.boolValue { return nil }
             if let flag = info[key] as? NSString, flag.boolValue { return nil }
         }
+        let executable: URL
+        if let name = info["CFBundleExecutable"] as? String, !name.isEmpty {
+            guard name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { return nil }
+            let declared = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+                .appendingPathComponent(name, isDirectory: false)
+            if FileManager.default.fileExists(atPath: declared.path) {
+                executable = declared
+            } else if let alternate = Bundle(url: url)?.executableURL, alternate.lastPathComponent == name {
+                // Some wrapped applications keep their binary outside Contents/MacOS.
+                executable = alternate
+            } else { incomplete(declared); return nil }
+        } else if let inferred = Bundle(url: url)?.executableURL {
+            executable = inferred
+        } else { incomplete(nil); return nil }
+        guard FileManager.default.isExecutableFile(atPath: executable.path),
+              (try? executable.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == false,
+              let bundle = Bundle(url: url)
+        else { incomplete(executable); return nil }
         let names = ["CFBundleDisplayName", "CFBundleName"]
         let raw = names.compactMap { info[$0] as? String }
         // CLI tools and minimal app bundles can default to English even on a Chinese Mac.

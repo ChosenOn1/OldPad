@@ -28,6 +28,15 @@ codesign --verify --strict .build/Check/Build/Products/Release/OldPad.app
 
 [布局保护测试](../Tests/LayoutStorageTest.swift) 使用内存偏好。图形测试可执行 `.build/OldPadQA --internal --layout-recovery --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES`，验证临时布局确认、取消、重开和迟到回调。
 
+### 新应用自动收录专项
+
+窗口测试在临时目录中复制独立的测试应用，验证一次复制完成、分阶段安装、搜索期间完成安装、面板收起后安装以及手动重扫去重。测试使用独立的扫描来源和内存布局，不向日常使用的应用目录写入文件。
+
+```sh
+./Tests/build-qa.sh
+.build/OldPadQA --internal --install-scan --no-capture -LastPage 0 -ShowInDock YES -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
 ### 分组一键启动专项
 
 调度测试使用虚拟时钟和模拟的启动回调。窗口专项使用内存布局，拦截系统启动请求。它会在内屏打开测试面板，请在测试期间保持窗口焦点。
@@ -148,9 +157,10 @@ Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控�
 .build/OldPadQA --settings --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 ```
 
-验证自定义应用的添加菜单时，单独运行以下用例。它会让[独立测试应用](../Tests/FullScreenHost.swift)进入系统全屏，从启动台按 ⌘ , 打开设置，再检查两行菜单的点击区域、应用和文件夹选择器的焦点以及取消后的状态。测试结束后自动退出全屏，不添加任何扫描来源。外接屏使用 `--external`。
+下列用例让[独立测试应用](../Tests/FullScreenHost.swift)先取得焦点，再从启动台的「… → 设置」打开窗口。两者都检查键盘焦点和窗口中心的点击归属。普通桌面用例还会切回原应用，再次打开设置，检查窗口和页面能否复用。全屏用例还会用 ⌘ , 重新打开设置，检查「添加应用」和「添加文件夹」两行菜单及系统选择器，取消后自动退出全屏，不添加扫描来源。外接屏使用 `--external`。
 
 ```sh
+.build/OldPadQA --internal --desktop-menu --no-capture -ShowInDock YES -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 .build/OldPadQA --internal --fullscreen-menu --no-capture -ShowInDock YES -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 ```
 

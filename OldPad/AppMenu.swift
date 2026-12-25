@@ -16,10 +16,17 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
     }
 
     func open(_ tile: Tile, event: NSEvent) {
-        guard !surface.organizer.dragging, surface.confirmation == nil else { return }
+        guard !surface.organizer.dragging, surface.confirmation == nil, let present = surface.onContextMenu else { return }
         surface.folderPanel?.finishEditing(commit: true)
         let point = surface.convert(event.locationInWindow, from: nil)
-        surface.onContextMenu?(menu(for: tile), point)
+        let menu = menu(for: tile)
+        // A large folder's plate and its members are siblings.
+        if tile.large != nil {
+            GridMotion.menuPress(tile, scale: 0.975)
+        } else {
+            GridMotion.menuPress(tile.iconView, scale: 0.94)
+        }
+        present(menu, point)
     }
 
     private typealias Command = () -> Void

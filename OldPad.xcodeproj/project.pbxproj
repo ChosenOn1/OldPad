@@ -32,6 +32,7 @@
 		BB000000000000000000000B /* Collections.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000B /* Collections.swift */; };
 		BB000000000000000000000C /* FolderPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000C /* FolderPanel.swift */; };
 		BB000000000000000000000D /* FolderInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000D /* FolderInteraction.swift */; };
+		BB000000000000000000002F /* GridMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000002F /* GridMotion.swift */; };
 		BB0000000000000000000010 /* DockDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000010 /* DockDrag.swift */; };
 		BB000000000000000000000F /* AppMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000F /* AppMenu.swift */; };
 		BB000000000000000000000E /* ApplicationActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000E /* ApplicationActions.swift */; };
@@ -67,6 +68,7 @@
 		AA000000000000000000000B /* Collections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Collections.swift; sourceTree = "<group>"; };
 		AA000000000000000000000C /* FolderPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPanel.swift; sourceTree = "<group>"; };
 		AA000000000000000000000D /* FolderInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderInteraction.swift; sourceTree = "<group>"; };
+		AA000000000000000000002F /* GridMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridMotion.swift; sourceTree = "<group>"; };
 		AA0000000000000000000010 /* DockDrag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockDrag.swift; sourceTree = "<group>"; };
 		AA000000000000000000000F /* AppMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMenu.swift; sourceTree = "<group>"; };
 		AA000000000000000000000E /* ApplicationActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationActions.swift; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 				AA000000000000000000000B /* Collections.swift */,
 				AA000000000000000000000C /* FolderPanel.swift */,
 				AA000000000000000000000D /* FolderInteraction.swift */,
+				AA000000000000000000002F /* GridMotion.swift */,
 				AA0000000000000000000010 /* DockDrag.swift */,
 				AA000000000000000000000F /* AppMenu.swift */,
 				AA000000000000000000000E /* ApplicationActions.swift */,
@@ -255,6 +258,7 @@
 				BB000000000000000000000B /* Collections.swift in Sources */,
 				BB000000000000000000000C /* FolderPanel.swift in Sources */,
 				BB000000000000000000000D /* FolderInteraction.swift in Sources */,
+				BB000000000000000000002F /* GridMotion.swift in Sources */,
 				BB0000000000000000000010 /* DockDrag.swift in Sources */,
 				BB000000000000000000000F /* AppMenu.swift in Sources */,
 				BB000000000000000000000E /* ApplicationActions.swift in Sources */,

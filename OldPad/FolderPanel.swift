@@ -24,10 +24,19 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
     var showsHiddenApps: Bool { folder == nil }
     let deck: PageDeck
     let titleField: NSTextField = FolderTitleField()
+    // Keep the full-screen hit target stationary. Only the title and card move.
+    let motionView = TopView()
     private let card = TopView()
     private var savedTitle: String
     private var endingEdit = false
-    var cardFrame: CGRect { card.frame }
+    var cardFrame: CGRect { motionView.convert(card.frame, to: self) }
+    var titleFrame: CGRect { motionView.convert(titleField.frame, to: self) }
+    var visibleMotion: (transform: CATransform3D, opacity: Float)? {
+        guard let layer = motionView.layer?.presentation() else { return nil }
+        return (layer.transform, layer.opacity)
+    }
+    var sourceFrame: CGRect?
+    private var closing = false
     var editing: Bool { titleField.currentEditor() != nil }
     var onClose: (() -> Void)?
     var onRename: ((String) -> Void)?
@@ -51,9 +60,14 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
 
         let centered = (bounds.height - geo.size.height) / 2 + 16
         let preferred = min(bounds.height - geo.size.height - 24, max(root.search.maxY + 5, centered))
-        let top = max(root.folderArea.lowerBound, min(preferred, root.folderArea.upperBound - geo.size.height))
-        card.frame = CGRect(x: (bounds.midX - geo.size.width / 2).rounded(), y: top.rounded(),
-                            width: geo.size.width, height: geo.size.height)
+        let top = max(root.folderArea.lowerBound, min(preferred, root.folderArea.upperBound - geo.size.height)).rounded()
+        let offset = GridGeometry.folderTitleOffset
+        motionView.frame = CGRect(x: (bounds.midX - geo.size.width / 2).rounded(), y: top - offset,
+                                  width: geo.size.width, height: geo.size.height + offset)
+        motionView.wantsLayer = true
+        addSubview(motionView)
+
+        card.frame = CGRect(origin: CGPoint(x: 0, y: offset), size: geo.size)
         card.wantsLayer = true
         card.layer?.cornerRadius = 24
         card.layer?.cornerCurve = .continuous
@@ -65,10 +79,10 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
         glass.colors = [0.34, 0.20, 0.14, 0.20, 0.32].map { NSColor.white.withAlphaComponent($0).cgColor }
         glass.locations = [0, 0.025, 0.52, 0.975, 1]
         card.layer?.addSublayer(glass)
-        addSubview(card)
+        motionView.addSubview(card)
 
         let width = min(440, card.bounds.width)
-        titleField.frame = CGRect(x: (bounds.midX - width / 2).rounded(), y: top.rounded() - GridGeometry.folderTitleOffset,
+        titleField.frame = CGRect(x: (bounds.midX - width / 2).rounded() - motionView.frame.minX, y: 0,
                                   width: width, height: 36)
         titleField.isBordered = false
         titleField.drawsBackground = false
@@ -83,7 +97,7 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
         titleField.isSelectable = !showsHiddenApps
         titleField.setAccessibilityLabel(showsHiddenApps ? savedTitle : "分组名称")
         if !showsHiddenApps { titleField.delegate = self }
-        addSubview(titleField)
+        motionView.addSubview(titleField)
 
         deck.frame = card.bounds
         card.addSubview(deck)
@@ -107,6 +121,21 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
     override var acceptsFirstResponder: Bool { true }
+
+    // During the return flight the main grid already owns input and focus.
+    func retire() {
+        closing = true
+        onClose = nil
+        onRename = nil
+        deck.cancelPress()
+        setAccessibilityChildren([])
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !closing else { return nil }
+        let hit = super.hitTest(point)
+        return hit === motionView ? self : hit
+    }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)

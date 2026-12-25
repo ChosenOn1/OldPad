@@ -26,6 +26,10 @@ private final class FlagTestDefaults: UserDefaults {
 @MainActor
 struct PageInteractionTest {
     static func main() async {
+        if CommandLine.arguments.contains("--launcher-controls") {
+            checkLauncherControls()
+            return
+        }
         if CommandLine.arguments.contains("--feedback-only") {
             checkGestureBanner()
             return
@@ -45,6 +49,7 @@ struct PageInteractionTest {
         }
         checkIconPreferences()
         checkPinchPreferences()
+        checkLauncherControls()
         checkGestureBanner()
         checkFixedPages()
         await checkGridDwell()
@@ -544,6 +549,63 @@ struct PageInteractionTest {
         print("OK independent pinch preferences and existing four-finger choice")
     }
 
+    private static func checkLauncherControls() {
+        let geo = GridGeometry(size: CGSize(width: 1024, height: 640), safeTop: 38, dockHeight: 78)
+        let ui = Surface(geo: geo, icons: IconBank(), page: 0, backdrop: Wallpaper.dusk(), dim: false)
+        let window = TestWindow(contentRect: ui.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = ui
+        defer { ui.organizer.reset(); window.contentView = nil }
+        let apps = (0...geo.capacity * 2).map {
+            AppEntry(url: URL(fileURLWithPath: "/tmp/Controls\($0).app"), name: "Item\($0)", bundleID: "ui.\($0)")
+        }
+        ui.refresh(apps)
+        let field = ui.field, pill = field.superview!
+        let more = pill.subviews.compactMap { $0 as? NSButton }.first!
+        let dots = ui.content.subviews.compactMap { $0 as? PageDots }.first!
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            window.layoutIfNeeded()
+            precondition(field.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance)
+            precondition(pill.convert(pill.bounds, to: ui) == geo.search)
+            let point = more.convert(CGPoint(x: more.bounds.midX, y: more.bounds.midY), to: ui)
+            precondition(ui.content.hitTest(point) === more)
+            precondition(ui.content.hitTest(CGPoint(x: geo.search.midX, y: geo.search.midY)) === field)
+        }
+        func click(_ dots: PageDots, x: CGFloat) {
+            let point = CGPoint(x: x, y: dots.frame.midY)
+            let parent = dots.superview!
+            let hit = parent.hitTest(parent.convert(point, to: parent.superview))
+            precondition(hit === dots, "Dot at \(point) in \(parent.frame) hit \(String(describing: hit))")
+            let event = NSEvent.mouseEvent(with: .leftMouseDown, location: parent.convert(point, to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            dots.mouseDown(with: event)
+        }
+        precondition(dots.frame.midX == ui.bounds.midX && dots.frame.height == 32 &&
+                     abs(dots.frame.midY - geo.dotY) <= 0.5)
+        for page in [1, 2, 0] {
+            click(dots, x: ui.bounds.midX + CGFloat(page - 1) * 16)
+            precondition(ui.deck.page == page && ui.lastPage == page)
+        }
+        func search(_ query: String) {
+            field.stringValue = query
+            ui.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+            window.layoutIfNeeded()
+        }
+        search("Item70")
+        precondition(dots.isHidden && ui.deck.count == 1)
+        precondition(ui.content.hitTest(CGPoint(x: dots.frame.midX, y: dots.frame.midY)) !== dots)
+        search("")
+        precondition(!dots.isHidden && ui.deck.pageCount == 3)
+        let group = AppFolder(id: UUID(), title: "Group", apps: Array(apps.prefix(36)))
+        ui.deck.onOpenFolder?(group)
+        let folder = ui.folderPanel!
+        let inner = folder.deck.superview!.subviews.compactMap { $0 as? PageDots }.first!
+        click(inner, x: inner.frame.midX + 8)
+        precondition(folder.deck.page == 1 && ui.deck.page == 0)
+        print("Search controls in both appearances, single-page hiding and main/folder page targets passed")
+    }
+
     private static func checkGestureBanner() {
         for visible in [true, false] {
             let normal = PanelNotice.transition(visible: visible, reduceMotion: false)
@@ -691,7 +753,7 @@ struct PageInteractionTest {
             for content in [FolderPanel.Content.folder(small), .hiddenApps(groupApps)] {
                 let panel = FolderPanel(content: content, root: geo, icons: icons, page: 0, reusing: [:])
                 let deck = panel.deck
-                precondition(panel.titleField.frame.minY >= 38 && panel.cardFrame.maxY <= geo.size.height - 78)
+                precondition(panel.titleFrame.minY >= 38 && panel.cardFrame.maxY <= geo.size.height - 78)
                 precondition(deck.pageCount == 2 && deck.currentRange == 0..<35)
                 let last = deck.tile(at: 34)!
                 precondition(last.bounds.contains(last.label.frame))
@@ -1017,7 +1079,13 @@ struct PageInteractionTest {
         surface.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
         root.onOpenFolder?(root.entry(at: 0)!.folder!)
         let original = surface.folderPanel!
+        precondition(original.motionView.frame == original.titleFrame.union(original.cardFrame))
+        precondition(original.titleFrame.midX == geo.size.width / 2 &&
+                     original.cardFrame.minY - original.titleFrame.minY == GridGeometry.folderTitleOffset)
+        let besideTitle = CGPoint(x: original.cardFrame.minX + 5, y: original.titleFrame.midY)
+        precondition(original.hitTest(besideTitle) === original)
         let inside = original.deck.convert(original.deck.geo.center(0), to: surface)
+        precondition(original.cardFrame.contains(inside) && original.hitTest(inside) === original.deck)
         beginExit()
         await pause(500)
         precondition(surface.folderPanel === original)

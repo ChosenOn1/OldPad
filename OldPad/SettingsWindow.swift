@@ -298,10 +298,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
                                        y: round(frame.midY - win.frame.height / 2)))
             window = win
         }
-        if window?.styleMask.contains(.nonactivatingPanel) != true {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        window?.makeKeyAndOrderFront(nil)
+        guard let window else { return }
+        let nonactivating = window.styleMask.contains(.nonactivatingPanel)
+        if !nonactivating { NSApp.activate(ignoringOtherApps: true) }
+        window.makeKeyAndOrderFront(nil)
+        // A nonactivating panel can be key but still sit behind the active app.
+        // Order it once at its normal level, keeping the current full-screen Space.
+        if nonactivating { window.orderFrontRegardless() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

@@ -85,17 +85,18 @@ struct CatalogTest {
         defer { try? files.removeItem(at: root) }
 
         // Only create test bundles under the temporary root. Never execute them.
-        func fixture(_ path: String, name: String, id: String, flags: [String: Any] = [:]) throws {
+        func fixture(_ path: String, name: String, id: String, flags: [String: Any] = [:],
+                     executable: String = "test") throws {
             let contents = root.appendingPathComponent(path + ".app/Contents", isDirectory: true)
             let bin = contents.appendingPathComponent("MacOS", isDirectory: true)
             try files.createDirectory(at: bin, withIntermediateDirectories: true)
             let info = flags.merging([
                 "CFBundleDisplayName": name, "CFBundleIdentifier": id,
-                "CFBundleExecutable": "test", "CFBundlePackageType": "APPL"
+                "CFBundleExecutable": executable, "CFBundlePackageType": "APPL"
             ]) { a, _ in a }
             let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             try data.write(to: contents.appendingPathComponent("Info.plist"))
-            let test = bin.appendingPathComponent("test")
+            let test = bin.appendingPathComponent(executable)
             try Data().write(to: test)
             try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: test.path)
         }
@@ -162,6 +163,34 @@ struct CatalogTest {
             $0.layoutID == $0.url.resolvingSymlinksInPath().path
         })
         print("Menu tools, exclusions, Siri fallback, symlinks and missing metadata passed")
+
+        // Finder may expose the .app before it has copied Contents/Info.plist.
+        let incoming = root.appendingPathComponent("Incoming", isDirectory: true)
+        let snow = incoming.appendingPathComponent("SnowTale.app", isDirectory: true)
+        try files.createDirectory(at: snow, withIntermediateDirectories: true)
+        precondition(AppCatalog.scan(roots: [incoming]).isEmpty)
+        try fixture("Incoming/SnowTale", name: "SnowTale", id: "sample.snowtale",
+                    flags: ["LSUIElement": true], executable: "WinterIsComing")
+        let completed = AppCatalog.scan(roots: [incoming])
+        let installed = [snow.standardizedFileURL]
+        precondition(AppCatalog.search("snowtale", in: completed).map(\.url.standardizedFileURL) == installed)
+        precondition(AppCatalog.search("WinterIsComing", in: completed).map(\.url.standardizedFileURL) == installed)
+        let direct = CustomAppSource(url: snow, kind: .app)
+        precondition(AppCatalog.discover(roots: [], sources: [direct]).apps.map(\.url.standardizedFileURL) == installed)
+
+        // A cached, still executable old binary must not mask a changed declaration.
+        let upgrade = root.appendingPathComponent("Upgrade", isDirectory: true)
+        try fixture("Upgrade/Tool", name: "Tool", id: "sample.tool", executable: "OldBinary")
+        precondition(AppCatalog.scan(roots: [upgrade]).count == 1)
+        try fixture("Upgrade/Tool", name: "Tool", id: "sample.tool", executable: "NewBinary")
+        let binary = upgrade.appendingPathComponent("Tool.app/Contents/MacOS/NewBinary")
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: binary.path)
+        precondition(AppCatalog.scan(roots: [upgrade]).isEmpty)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        let upgraded = AppCatalog.scan(roots: [upgrade])
+        precondition(AppCatalog.search("OldBinary", in: upgraded).isEmpty)
+        precondition(AppCatalog.search("NewBinary", in: upgraded).map(\.name) == ["Tool"])
+        print("Incomplete install recovery and same-path executable changes passed")
 
         let prefs = MemoryDefaults()
         let local = root.appendingPathComponent("Local"), user = root.appendingPathComponent("User")

@@ -310,44 +310,73 @@ extension AppDelegate {
     }
 
     private func verifyContextMenu(_ window: LauncherPanel, _ ui: Surface) async {
-        guard let tile = ui.deck.tile(at: 0), let present = ui.onContextMenu else {
-            check(false, "context menu needs a visible first tile and presenter")
+        guard let tile = ui.deck.tile(at: 0),
+              let more = ui.field.superview?.subviews.compactMap({ $0 as? NSButton }).first else {
+            check(false, "menu checks need a visible first tile and search button")
             return
         }
-        let location = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
-        let origin = window.convertPoint(toScreen: location)
-        let point = NSPoint(x: origin.x + 36, y: origin.y - 18)
-        func hit() -> Int { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) }
-        check(hit() == window.windowNumber, "launcher receives clicks before popup")
-        var reachedMenu = false
-        ui.onContextMenu = { menu, anchor in
-            // Menu items can exist in accessibility even when the popup is in another Space.
-            // Probe the first row during native tracking, then cancel without choosing anything.
-            let inspect: @MainActor @Sendable () -> Void = {
+        func probe(_ name: String, source: NSView, at location: NSPoint, open: () -> Void) async {
+            let origin = window.convertPoint(toScreen: location)
+            let point = NSPoint(x: origin.x + 36, y: origin.y - 18)
+            func hit() -> Int { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) }
+            check(hit() == window.windowNumber, "launcher receives clicks before \(name)")
+            let frame = source.frame
+            var reachedMenu = false
+            var minScale: CGFloat = 1
+            var tracking: NSMenu?
+            var started: CFTimeInterval = 0
+            let begin: @MainActor @Sendable (NSMenu) -> Void = { menu in
+                guard tracking == nil else { return }
+                tracking = menu
+                started = CACurrentMediaTime()
+            }
+            let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                                object: nil, queue: .main) { note in
+                if let menu = note.object as? NSMenu { MainActor.assumeIsolated { begin(menu) } }
+            }
+            // Sample the displayed layer during real menu tracking. Probe the first
+            // row before cancelling, without choosing an item or sending global input.
+            let sample: @MainActor @Sendable () -> Void = {
+                guard let menu = tracking else { return }
+                if let scale = source.layer?.presentation()?.transform.m11 {
+                    minScale = min(minScale, scale)
+                }
+                guard CACurrentMediaTime() - started >= 0.35 else { return }
                 let number = hit()
                 reachedMenu = NSApp.windows.contains {
                     $0.windowNumber == number && $0.isVisible && $0.isOnActiveSpace &&
                     ($0.parent === window || $0.level == .popUpMenu)
                 }
+                tracking = nil
                 menu.cancelTrackingWithoutAnimation()
             }
-            let timer = Timer(timeInterval: 0.35, repeats: false) { _ in
-                MainActor.assumeIsolated { inspect() }
-            }
-            RunLoop.main.add(timer, forMode: .eventTracking)
-            RunLoop.main.add(timer, forMode: .common)
-            present(menu, anchor)
-            timer.invalidate()
+            let motion = Timer(timeInterval: 0.012, repeats: true) { _ in MainActor.assumeIsolated { sample() } }
+            RunLoop.main.add(motion, forMode: .eventTracking)
+            RunLoop.main.add(motion, forMode: .common)
+            open()
+            motion.invalidate()
+            NotificationCenter.default.removeObserver(token)
+            check(reachedMenu, "\(name) presents a hittable native menu above the grid")
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            check(reduced ? minScale == 1 : minScale < 0.999,
+                  "\(name) press follows motion preference (minimum scale \(minScale))")
+            await delay(250)
+            check(source.frame == frame && source.layer?.animation(forKey: "menuPress") == nil &&
+                  source.layer?.presentation()?.transform.m11 == 1, "\(name) returns to its original size and position")
+            check(hit() == window.windowNumber && window.isKeyWindow && ui.field.currentEditor() != nil,
+                  "cancelling \(name) restores grid hit testing and search focus")
         }
+        // On a large folder the center can belong to a member. Use the plate's upper margin.
+        let y = tile.large.map { $0.plate.minY + 2 } ?? tile.bounds.midY
+        let location = tile.convert(NSPoint(x: tile.bounds.midX, y: y), to: nil)
         let click = NSEvent.mouseEvent(with: .rightMouseDown, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: 1, clickCount: 1, pressure: 1)!
-        window.sendEvent(click)
-        ui.onContextMenu = present
-        check(reachedMenu, "right-click presents a hittable native menu above the grid")
-        await delay(250)
-        check(hit() == window.windowNumber && window.isKeyWindow && ui.field.currentEditor() != nil,
-              "cancelling the menu restores grid hit testing and search focus")
+        await probe("right-click", source: tile.large == nil ? tile.iconView : tile, at: location) {
+            window.sendEvent(click)
+        }
+        let anchor = more.convert(NSPoint(x: 0, y: more.isFlipped ? more.bounds.maxY + 3 : -3), to: nil)
+        await probe("search options", source: more, at: anchor) { more.performClick(nil) }
     }
 
     private func verifyMenuCover() async {
@@ -1031,7 +1060,11 @@ extension AppDelegate {
         check(single.titleField.stringValue == "隐藏的应用" && !single.titleField.isEditable &&
               single.deck.count == 1 && single.deck.onContext != nil,
               "one hidden app has a fixed title and context menu")
-        check(root.tile(at: 0)?.accessibilityPerformPress() == false && launched.isEmpty,
+        guard let coveredTile = root.tile(at: 0) else {
+            check(false, "covered grid is missing its first tile on page \(root.page)")
+            return
+        }
+        check(!coveredTile.accessibilityPerformPress() && launched.isEmpty,
               "covered root tiles cannot launch via accessibility")
         let blocked = context(0)
         var responses = [Bool]()
@@ -1155,7 +1188,9 @@ extension AppDelegate {
         check(surface?.folderPanel?.showsHiddenApps == true && surface?.folderPanel?.deck.count == 1,
               "status menu opens the hidden panel from the desktop")
         press(53)
-        check(surface?.folderPanel == nil && surface?.content.isHidden == false, "reopened panel can close")
+        check(surface?.folderPanel == nil && surface?.content.isHidden == false &&
+              surface?.content.alphaValue == 1 && surface?.content.layer?.animation(forKey: "opacity") == nil,
+              "closing the hidden apps panel restores the grid without a fade")
         await verifyLaunch(fromHiddenPanel: true)
     }
 
@@ -1241,6 +1276,16 @@ extension AppDelegate {
         search("")
         check(root.entry(at: 0)?.url == apps[0].url && root.count == apps.count, "unhide restores the original slot")
         search("OldPadQA")
+        check(root.selected == 0 && root.tile(at: 0)?.layer?.backgroundColor != nil,
+              "search highlights the first result")
+        press(124)
+        let third = point(2)
+        mouse(.leftMouseDown, third)
+        check(root.selected == 1 && root.tile(at: 1)?.layer?.backgroundColor != nil &&
+              root.tile(at: 2)?.layer?.backgroundColor == nil,
+              "pressing a different result leaves the keyboard highlight in place")
+        mouse(.leftMouseUp, point(1))
+        check(root.selected == 1, "an abandoned click preserves the selected result")
         root.go(1)
         await delay(450)
         perform(menu(root, capacity + 1), "隐藏应用")
@@ -1598,6 +1643,189 @@ extension AppDelegate {
         await delay(420)
         let target = point(root, 0)
         let source = point(root, 1)
+        if CommandLine.arguments.contains("--folder-motion") {
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let row = root.geo.columns
+            guard root.currentRange.count > row + 1 else {
+                check(false, "folder motion needs two populated rows")
+                return
+            }
+            await verifyPage(root, "motion-start")
+
+            // The same gesture moves neighbors both within a row and across its end.
+            var expected = ui.collections.grid(apps).compactMap { $0.app?.iconID }
+            await hold(point(root, row + 1))
+            let floating = ui.subviews.last
+            mouse(.leftMouseDragged, gap(1))
+            check(shown(1, at: 1), "a passing pointer still respects the insertion dwell")
+            await waitForShift(1, to: 2)
+            check(shown(row - 1, at: row) &&
+                  ui.collections.grid(apps).compactMap { $0.app?.iconID } == expected,
+                  "row wrap and horizontal preview leave the stored order intact")
+            if !reduced {
+                let wrap = root.tile(at: row - 1)?.layer
+                check(root.tile(at: 1)?.layer?.animation(forKey: "position.x") != nil &&
+                      wrap?.animation(forKey: "position.x") != nil && wrap?.animation(forKey: "opacity") != nil,
+                      "ordinary neighbors slide while the wrapped icon enters from the row edge")
+            }
+            await delay(45)
+            let wrapStart = root.tile(at: row - 1)?.layer?.animation(forKey: "position.x")?.beginTime
+            mouse(.leftMouseUp, gap(1))
+            if !reduced {
+                let resumed = root.tile(at: row)?.layer?.animation(forKey: "position.x")
+                check(wrapStart != nil && wrapStart == resumed?.beginTime && (wrapStart ?? 0) > 0,
+                      "the rebuilt grid keeps the original row transition clock")
+                check(floating?.layer?.animation(forKey: "position") != nil &&
+                      floating?.layer?.animation(forKey: "transform") != nil,
+                      "a mid-slide release animates the floating icon into place")
+            }
+            let moved = expected.remove(at: row + 1)
+            expected.insert(moved, at: 1)
+            await delay(380)
+            check(floating?.superview == nil && (0...row + 1).allSatisfy { shown($0, at: $0) } &&
+                  ui.collections.grid(apps).compactMap { $0.app?.iconID } == expected,
+                  "the row wrap settles without duplicate icons or a second reorder")
+
+            // No rendering turn between dragging and releasing. Verify that the
+            // displaced neighbor still starts its slide on the rebuilt grid.
+            await hold(point(root, 3))
+            mouse(.leftMouseDragged, gap(1))
+            mouse(.leftMouseUp, gap(1))
+            let quick = expected.remove(at: 3)
+            expected.insert(quick, at: 1)
+            check(root.entry(at: 1)?.app?.iconID == quick &&
+                  (reduced || root.tile(at: 2)?.layer?.animation(forKey: "position.x") != nil),
+                  "quick drop before the dwell animates the neighbor into its new slot")
+            await delay(360)
+
+            // Create and append through the closed thumbnail, without firing a
+            // hover preview or launching any application in the user's catalog.
+            for count in 2...3 {
+                await hold(source)
+                let icon = ui.subviews.last
+                mouse(.leftMouseDragged, target)
+                mouse(.leftMouseUp, target)
+                if !reduced {
+                    check(icon?.layer?.animation(forKey: "transform") != nil &&
+                          (icon?.layer?.transform.m11 ?? 1) < 0.3,
+                          "the lifted icon shrinks into thumbnail slot \(count)")
+                }
+                await delay(360)
+                check(icon?.superview == nil && ui.folderPanel == nil && root.tile(at: 0)?.iconReady == true &&
+                      root.entry(at: 0)?.folder?.apps.map(\.iconID) == Array(expected.prefix(count)),
+                      "closed folder shows the \(count) members exactly once after landing")
+            }
+
+            click(target)
+            let first = opened()
+            check(ui.content.isHidden && ui.content.alphaValue == 1 &&
+                  ui.content.layer?.animation(forKey: "opacity") == nil,
+                  "opening a folder hides the grid immediately without fading it")
+            check(first.motionView.frame == first.titleFrame.union(first.cardFrame) &&
+                  first.motionView.frame.height < ui.bounds.height &&
+                  first.layer?.animation(forKey: "transform") == nil &&
+                  first.layer?.animation(forKey: "opacity") == nil,
+                  "only the title and card participate in the folder animation")
+            if !reduced {
+                let animation = first.motionView.layer?.animation(forKey: "transform")
+                let value = (animation as? CABasicAnimation)?.fromValue ?? (animation as? CAKeyframeAnimation)?.values?.first
+                guard let start = (value as? NSValue)?.caTransform3DValue, let layer = first.motionView.layer,
+                      let source = first.sourceFrame else {
+                    check(false, "missing opening transform")
+                    return
+                }
+                let card = first.motionView.convert(first.cardFrame, from: first)
+                let x = layer.position.x + start.m41 +
+                    (card.midX - layer.bounds.width * layer.anchorPoint.x) * start.m11
+                let y = layer.position.y + start.m42 +
+                    (card.midY - layer.bounds.height * layer.anchorPoint.y) * start.m22
+                check(abs(x - source.midX) < 1 && abs(y - source.midY) < 1 &&
+                      x < ui.bounds.midX - root.geo.dx && start.m11 < 0.9 &&
+                      abs((animation?.duration ?? 0) - 0.28) < 0.05,
+                      "the folder expands from the first column instead of scaling at the center")
+                await delay(90)
+                let liveScale = layer.presentation()?.transform.m11 ?? 0
+                check(liveScale > start.m11 && liveScale < 1.05, "the folder is visibly expanding")
+            }
+            press(53)
+            check(ui.folderPanel == nil && !ui.content.isHidden &&
+                  ui.content.alphaValue == 1 && ui.content.layer?.animation(forKey: "opacity") == nil &&
+                  (first.superview == nil || first.hitTest(ui.convert(target, from: nil)) == nil),
+                  "Escape immediately restores the grid and its input while the folder retracts")
+            if !reduced {
+                check(first.motionView.layer?.animation(forKey: "transform") != nil &&
+                      first.layer?.animation(forKey: "opacity") == nil, "Escape reverses the card animation")
+                await delay(45)
+                let fade = first.motionView.layer?.presentation()?.opacity ?? 0
+                check(fade > 0 && fade < 1, "the retiring sheet stays visible partway through its return")
+            }
+            click(target)
+            let second = opened()
+            await delay(360)
+            check(ui.folderPanel === second && first.superview == nil && second.superview === ui &&
+                  ui.content.isHidden && ui.content.alphaValue == 1 &&
+                  first.motionView.layer?.animation(forKey: "transform") == nil &&
+                  second.motionView.layer?.animation(forKey: "opacity") == nil &&
+                  second.folder?.apps.map(\.iconID) == Array(expected.prefix(3)),
+                  "rapid reopen ignores the previous transition completion")
+            click(outside)
+            await delay(340)
+            check(ui.folderPanel == nil && second.superview == nil && !ui.content.isHidden &&
+                  ui.content.alphaValue == 1 && ui.content.layer?.animation(forKey: "opacity") == nil &&
+                  ui.subviews.compactMap({ $0 as? FolderPanel }).isEmpty &&
+                  ui.field.currentEditor() != nil && shown(0, at: 0) && launched.isEmpty,
+                  "normal close restores a single visible source and the search field")
+
+            click(target)
+            let settled = opened()
+            await delay(360)
+            let title = settled.titleFrame
+            await clickTitle(settled.convert(CGPoint(x: title.midX, y: title.midY), to: nil))
+            check(settled.editing, "the title is editable inside the moving container")
+            press(53)
+            click(settled.convert(CGPoint(x: settled.cardFrame.minX + 8, y: title.midY), to: nil))
+            // Let the refresh request expire without moving the pointer or taking a screenshot.
+            await delay(5300)
+            check(ui.folderPanel == nil && settled.superview == nil && !ui.content.isHidden &&
+                  ui.content.layer?.presentation()?.opacity == 1 &&
+                  ui.content.layer?.animation(forKey: "opacity") == nil && ui.field.currentEditor() != nil,
+                  "a click beside the title returns to the fully visible, idle grid")
+
+            // Removing the source shifts the target into the previous row.
+            await hold(source)
+            let nextRow = point(root, row)
+            mouse(.leftMouseDragged, nextRow)
+            mouse(.leftMouseUp, nextRow)
+            let paired = root.tile(at: row - 1)
+            check(paired?.item.folder?.apps.count == 2 &&
+                  (reduced || paired?.layer?.animation(forKey: "position.y") != nil),
+                  "the new folder inherits its target app's cross-row movement")
+            await delay(390)
+            guard let id = root.entry(at: 0)?.folder?.id, ui.collections.resize(id, large: true) == nil else {
+                check(false, "prepare the large folder motion fixture")
+                return
+            }
+            ui.refresh(apps)
+            await verifyPage(root, "motion-large")
+            guard let group = root.tile(at: 0), let metrics = group.large else {
+                check(false, "large folder on first page")
+                return
+            }
+            let last = metrics.frame(2), firstCell = metrics.frame(0)
+            await hold(group.convert(CGPoint(x: last.midX, y: last.midY), to: nil))
+            let leading = group.convert(CGPoint(x: firstCell.minX + metrics.icon * 0.10, y: firstCell.midY), to: nil)
+            mouse(.leftMouseDragged, leading)
+            check(group.members[0].frame == metrics.frame(1) &&
+                  (reduced || group.members[0].layer?.animation(forKey: "position.x") != nil),
+                  "large folder members animate into the preview slots")
+            press(53)
+            mouse(.leftMouseUp, leading)
+            await delay(360)
+            check(group.members[0].frame == firstCell && group.members[2].alphaValue == 1 &&
+                  !ui.organizer.dragging && launched.isEmpty, "Escape restores the large folder in place")
+            log("Folder motion checks finished")
+            return
+        }
         if CommandLine.arguments.contains("--icon-reuse") {
             // Evict the shared cache while old tiles still hold their bitmaps.
             // A delayed check alone would miss a blank frame on mouse-up.
@@ -1632,9 +1860,13 @@ extension AppDelegate {
                       tiles.allSatisfy { $0.alphaValue == 1 }, "\(label) retains the visible icons through landing")
             }
             func release(_ start: CGPoint, _ end: CGPoint, exit: Bool = false, evict: Bool = true) {
-                remember(ui.folderPanel?.deck ?? root)
+                let grid = ui.folderPanel?.deck ?? root
+                remember(grid)
+                let pressed = grid.tile(near: grid.convert(start, from: nil))
                 ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
                 mouse(.leftMouseDown, start)
+                check(pressed != nil && pressed?.layer?.backgroundColor == nil && grid.selected == nil,
+                      "three-finger press does not add a selection background before pickup")
                 mouse(.leftMouseDragged, exit ? outside : end)
                 if exit {
                     remember(root)
@@ -1646,6 +1878,12 @@ extension AppDelegate {
             }
             let gap = CGPoint(x: target.x - root.geo.dx / 2, y: target.y)
             await verifyPage(root, "reuse-start")
+            mouse(.leftMouseDown, source)
+            check(root.selected == nil && root.tile(at: 1)?.layer?.backgroundColor == nil,
+                  "mouse press keeps the source free of selection fill")
+            mouse(.leftMouseUp, source)
+            check(launched == [apps[1].url], "click activates the pressed app exactly once")
+            launched.removeAll()
             release(source, gap, evict: false)
             await verify("ordinary reorder")
             release(source, gap)
@@ -1684,6 +1922,9 @@ extension AppDelegate {
             await verifyPage(opened().deck, "reordered-members")
             let extracted = openedGroup().apps[1].url
             release(point(opened().deck, 1), gap, exit: true)
+            check(!ui.content.isHidden && ui.content.alphaValue == 1 &&
+                  ui.content.layer?.animation(forKey: "opacity") == nil,
+                  "dragging out restores the grid without a fade before the icon lands")
             await verify("extract and dissolve")
             check(root.count == apps.count && ui.folderPanel == nil && launched.isEmpty &&
                   root.entry(at: 0)?.url == extracted,
@@ -2515,6 +2756,8 @@ extension AppDelegate {
         let start = Date()
         let app = AppEntry(url: probe, name: "Launch Probe", bundleID: "local.oldpad.tests.probe")
         if fromHiddenPanel, let ui = surface {
+            // Only icons in the current catalog can be hidden. Register the probe first.
+            ui.refresh([app])
             ui.collections.setHidden(true, for: app)
             ui.refresh([app])
             perform(makeMenu(), "管理隐藏的应用")
@@ -2583,10 +2826,36 @@ extension AppDelegate {
         check(false, "reopened page did not populate")
     }
 
-    private func verifyFullScreenMenu() async throws {
+    private func chooseSettingsFromMore() {
+        guard let more = surface?.field.superview?.subviews.compactMap({ $0 as? NSButton }).first else {
+            check(false, "search bar More button missing"); return
+        }
+        var tracking: NSMenu?
+        let begin: @MainActor @Sendable (NSMenu) -> Void = { tracking = $0 }
+        let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                           object: nil, queue: .main) { note in
+            if let menu = note.object as? NSMenu { MainActor.assumeIsolated { begin(menu) } }
+        }
+        let select: @MainActor @Sendable () -> Void = {
+            guard let menu = tracking else { return }
+            self.perform(menu, "设置…")
+            self.check(self.settings.window == nil && self.panel?.isVisible == true,
+                       "More finishes tracking before handing off its window")
+            menu.cancelTrackingWithoutAnimation()
+        }
+        let timer = Timer(timeInterval: 0.35, repeats: false) { _ in MainActor.assumeIsolated { select() } }
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        RunLoop.main.add(timer, forMode: .common)
+        more.performClick(nil)
+        timer.invalidate()
+        NotificationCenter.default.removeObserver(token)
+        check(tracking != nil, "opened the search bar's native More menu")
+    }
+
+    private func verifySettingsMenu(fullScreen: Bool) async throws {
         guard let screen = targetScreen(),
               let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-            check(false, "full-screen test requires the selected display")
+            check(false, "settings test requires the selected display")
             return
         }
         let files = FileManager.default
@@ -2595,44 +2864,75 @@ extension AppDelegate {
         defer { try? files.removeItem(at: root) }
         let other = Process()
         other.executableURL = URL(fileURLWithPath: ".build/OldPadFullScreenHost")
-        other.arguments = [root.path, display.stringValue]
+        other.arguments = [root.path, display.stringValue] + (fullScreen ? [] : ["--desktop"])
         try other.run()
         let ready = root.appendingPathComponent("ready")
         for _ in 0..<160 where other.isRunning && !files.fileExists(atPath: ready.path) { await delay(50) }
         let ids = try String(contentsOf: ready, encoding: .utf8).split(separator: " ").compactMap { Int($0) }
-        // Test a point outside Settings so switching to a normal desktop cannot pass.
-        let edge = NSPoint(x: screen.frame.minX + 35, y: screen.frame.midY)
+        // Check overlap on the desktop and use an uncovered edge to identify the full-screen Space.
+        let probe = fullScreen ? NSPoint(x: screen.frame.minX + 35, y: screen.frame.midY)
+                               : NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
         func onHostSpace() -> Bool {
             ids.count == 2 && ids[0] == other.processIdentifier && other.isRunning &&
-                NSWindow.windowNumber(at: edge, belowWindowWithWindowNumber: 0) == ids[1]
+                NSWindow.windowNumber(at: probe, belowWindowWithWindowNumber: 0) == ids[1]
         }
         func readyForLauncher() -> Bool {
             onHostSpace() && NSWorkspace.shared.frontmostApplication?.processIdentifier == other.processIdentifier
         }
         for _ in 0..<60 where !readyForLauncher() { await delay(50) }
-        check(readyForLauncher(), "another foreground application entered full screen on display \(display)")
+        check(readyForLauncher(), "another foreground app owns the test point on display \(display)")
         setVisible(true)
         await delay(750)
-        guard let launcher = panel, launcher.isKeyWindow, launcher.isOnActiveSpace, launcher.screen == screen,
-              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: launcher.windowNumber, context: nil,
-                characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43) else {
-            check(false, "launcher visible above full-screen host")
-            return
+        guard let launcher = panel, launcher.isKeyWindow, launcher.isOnActiveSpace, launcher.screen == screen else {
+            check(false, "launcher visible above foreground app"); return
         }
-        launcher.sendEvent(event)
+        chooseSettingsFromMore()
         await delay(600)
-        guard let owner = settings.window else {
-            check(false, "Command-comma opened settings"); return
+        guard let preferences = settings.window else { check(false, "More opened settings"); return }
+        let center = NSPoint(x: preferences.frame.midX, y: preferences.frame.midY)
+        let hit = NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0)
+        check(panel == nil && !launcher.isVisible && !launcher.menuBarCover.isVisible && preferences.isVisible &&
+              preferences.screen == screen && preferences.isOnActiveSpace && preferences.isKeyWindow &&
+              hit == preferences.windowNumber && (!fullScreen || onHostSpace()),
+              "More → Settings takes focus and receives clicks on the original display and Space " +
+              "(key \(preferences.isKeyWindow), hit \(hit), settings \(preferences.windowNumber), host \(ids[1]))")
+        if fullScreen {
+            preferences.close()
+            await delay(300)
+            setVisible(true)
+            await delay(750)
+            guard let panel, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43) else {
+                check(false, "launcher reopened above full-screen host"); return
+            }
+            panel.sendEvent(event)
+            await delay(600)
+            guard let owner = settings.window else {
+                check(false, "Command-comma opened settings"); return
+            }
+            check(onHostSpace() && self.panel == nil && owner.isKeyWindow && owner.isOnActiveSpace,
+                  "settings took focus without leaving the other app's full-screen Space")
+            await verifySourceMenu(owner, onHostSpace: onHostSpace)
+            check(onHostSpace(), "settings stayed in the full-screen Space after both pickers")
+            owner.close()
+        } else {
+            settings.page = .support
+            try Data().write(to: root.appendingPathComponent("refocus"))
+            for _ in 0..<40 where !readyForLauncher() { await delay(50) }
+            await delay(350)
+            check(readyForLauncher() && preferences.isVisible && preferences.level == .normal,
+                  "the previous app can come back in front of Settings")
+            perform(makeMenu(), "设置…")
+            await delay(400)
+            check(settings.window === preferences && settings.page == .support && preferences.isKeyWindow &&
+                  NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == preferences.windowNumber,
+                  "reopening Settings brings the same window and page forward")
+            preferences.close()
         }
-        check(onHostSpace() && panel == nil && owner.isKeyWindow && owner.isOnActiveSpace,
-              "settings took focus without leaving the other app's full-screen Space")
-        await verifySourceMenu(owner, onHostSpace: onHostSpace)
-        check(onHostSpace(), "settings stayed in the full-screen Space after both pickers")
-        owner.close()
         try Data().write(to: root.appendingPathComponent("stop"))
         for _ in 0..<100 where other.isRunning { await delay(50) }
-        check(!other.isRunning && other.terminationStatus == 0, "full-screen test host exited normally")
+        check(!other.isRunning && other.terminationStatus == 0, "settings test host exited normally")
     }
 
     private func verifySourceMenu(_ owner: NSWindow, onHostSpace: () -> Bool) async {
@@ -2696,6 +2996,88 @@ extension AppDelegate {
             check(owner.isKeyWindow && owner.attachedSheet == nil && !settings.isChoosingCustomSource &&
                   settings.customSources.isEmpty, "cancel restores settings focus and preserves empty sources")
         }
+    }
+
+    // Use a private watched directory, never install fixtures into /Applications.
+    private func verifyAutomaticInstall() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let source = CustomAppSource(url: root, kind: .folder)
+        let fixture = URL(fileURLWithPath: ".build/OldPadPortableProbe.app")
+        var target = root.appendingPathComponent("NewArrival.app", isDirectory: true)
+        func found() -> Bool {
+            catalog?.contains { $0.url.standardizedFileURL == target.standardizedFileURL } == true
+        }
+        func waitFor(_ message: String, _ condition: () -> Bool) async {
+            let start = CACurrentMediaTime()
+            for _ in 0..<160 where !condition() { await delay(50) }
+            check(condition(), "\(message) (\(Int((CACurrentMediaTime() - start) * 1000)) ms)")
+        }
+        perform(makeMenu(), "设置…")
+        await waitFor("test settings ready") { settings.window?.isKeyWindow == true }
+        settings.addCustomSources([source])
+        await waitFor("watching empty install directory") {
+            settings.customSources.contains(source) && !settings.scanning && !found()
+        }
+        settings.window?.close()
+        setVisible(true)
+        await delay(500)
+        guard let ui = surface else { check(false, "no launcher"); return }
+        let deck = ui.deck
+        let initial = deck.count
+        let page = deck.page
+        try files.copyItem(at: fixture, to: target)
+        await waitFor("complete copy automatically adds one grid item") {
+            found() && deck.count == initial + 1
+        }
+        check(deck.page == page && panel?.isVisible == true, "installation leaves the current page open")
+        deck.go(deck.pageCount - 1)
+        await delay(450)
+        func visible() -> Bool {
+            guard let last = deck.currentRange.last, let tile = deck.tile(at: last) else { return false }
+            return tile.item.url?.standardizedFileURL == target.standardizedFileURL && tile.iconReady
+        }
+        await waitFor("new icon rendered at end of last page", visible)
+        try files.removeItem(at: target)
+        await waitFor("removal detected") { !found() && deck.count == initial }
+        // Use a fresh path so Bundle cannot have a previous working executable cached.
+        target = root.appendingPathComponent("StagedArrival.app", isDirectory: true)
+        try files.createDirectory(at: target, withIntermediateDirectories: false)
+        await delay(2800)
+        check(!found(), "empty .app stays out of the launcher")
+        let contents = target.appendingPathComponent("Contents", isDirectory: true)
+        try files.copyItem(at: fixture.appendingPathComponent("Contents"), to: contents)
+        let binary = contents.appendingPathComponent("MacOS/OldPadLaunchProbe")
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: binary.path)
+        await delay(2800)
+        check(!found(), "unexecutable install stays out of the launcher")
+        func search(_ text: String) {
+            ui.field.stringValue = text
+            ui.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: ui.field))
+        }
+        search("stagedarrival")
+        check(deck.count == 0, "no results before installation finishes")
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        await waitFor("completing a slow install updates active search without manual scan") {
+            found() && deck.count == 1 && ui.query == "stagedarrival" && visible()
+        }
+        search("")
+        deck.go(deck.pageCount - 1)
+        await waitFor("completed install visible in the grid") { deck.count == initial + 1 && visible() }
+        perform(makeMenu(), "重新扫描应用")
+        await delay(900)
+        check(found() && deck.count == initial + 1 && visible(), "manual scan retains one visible icon")
+        setVisible(false)
+        await waitFor("launcher closed") { panel == nil }
+        try files.removeItem(at: target)
+        await waitFor("background removal detected") { !found() }
+        try files.copyItem(at: fixture, to: target)
+        await waitFor("background install discovered without opening panel") { found() && panel == nil }
+        setVisible(true)
+        await waitFor("reopening renders the updated grid") { surface?.deck.count == initial + 1 }
     }
 
     private func verifyCustomApps() async throws {
@@ -3116,9 +3498,16 @@ extension AppDelegate {
             let profile = CommandLine.arguments.contains("--memory")
             log("pid \(getpid()), shortcut \(shortcut), gesture registration \(gestureReady)")
             for _ in 0..<100 where catalog == nil { await delay(50) }
-            if CommandLine.arguments.contains("--fullscreen-menu") {
-                do { try await verifyFullScreenMenu() }
-                catch { check(false, "full-screen menu fixture failed: \(error)") }
+            let fullScreenMenu = CommandLine.arguments.contains("--fullscreen-menu")
+            if fullScreenMenu || CommandLine.arguments.contains("--desktop-menu") {
+                do { try await verifySettingsMenu(fullScreen: fullScreenMenu) }
+                catch { check(false, "settings menu fixture failed: \(error)") }
+                NSApp.terminate(nil)
+                return
+            }
+            if CommandLine.arguments.contains("--install-scan") {
+                do { try await verifyAutomaticInstall() }
+                catch { check(false, "automatic install fixture failed: \(error)") }
                 NSApp.terminate(nil)
                 return
             }
@@ -3196,7 +3585,7 @@ extension AppDelegate {
                 NSApp.terminate(nil)
                 return
             }
-            if CommandLine.arguments.contains("--folders") {
+            if CommandLine.arguments.contains("--folders") || CommandLine.arguments.contains("--folder-motion") {
                 await verifyFolders()
                 setVisible(false)
                 await delay(650)

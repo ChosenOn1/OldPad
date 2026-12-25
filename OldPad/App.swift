@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pendingNotice: (message: String, kind: NoticeKind)?
     private var finderTrash: FinderTrash?
     private weak var trackingMenu: NSMenu?
+    private var openSettingsAfterMenu = false
     private var inMenu: Bool { trackingMenu != nil }
     private var inGesture = false
     private var hidingAfterDismissal = false
@@ -335,19 +336,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func presentMenu(_ menu: NSMenu, at point: NSPoint, in anchor: NSView) {
         guard !inMenu, let window = anchor.window, window.isVisible else { return }
+        let originalPanel = panel
+        let originalSettings = settings.window
         let launcher = window as? LauncherPanel
         let host = launcher.flatMap { PanelMenuHost(panel: $0) }
         trackingMenu = menu
-        defer {
-            host?.detach()
-            trackingMenu = nil
-            // The menu may have borrowed focus or replaced the launcher with Settings.
-            if let launcher, launcher === panel, launcher.opensWithoutActivation, !launcher.isKeyWindow {
-                perform(#selector(checkPanelFocus(_:)), with: launcher, afterDelay: 0, inModes: [.default])
-            }
-        }
         if let host { menu.delegate = host }
         menu.popUp(positioning: nil, at: point, in: anchor)
+        host?.detach()
+        trackingMenu = nil
+
+        // Let AppKit finish tracking and release the popup before retiring its owner.
+        if openSettingsAfterMenu {
+            openSettingsAfterMenu = false
+            if panel === originalPanel, settings.window === originalSettings,
+               window.isVisible, window.isOnActiveSpace, panel?.isOnActiveSpace != false {
+                presentSettings(guide: false)
+            }
+        }
+        if let launcher, launcher === panel, launcher.opensWithoutActivation, !launcher.isKeyWindow {
+            perform(#selector(checkPanelFocus(_:)), with: launcher, afterDelay: 0, inModes: [.default])
+        }
     }
 
     private var canShowSettings: Bool {
@@ -389,7 +398,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func openSettings() { presentSettings(guide: false) }
+    @objc private func openSettings(_ item: NSMenuItem) {
+        if let trackingMenu {
+            guard item.menu === trackingMenu else { return }
+            openSettingsAfterMenu = true
+        } else {
+            presentSettings(guide: false)
+        }
+    }
 
     private func presentSettings(guide: Bool) {
         guard canShowSettings else { return }
@@ -422,7 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(withTitle: "正在等待访达处理卸载…", action: nil, keyEquivalent: "")
             menu.addItem(.separator())
         }
-        let preferences = entry("设置…", #selector(openSettings))
+        let preferences = entry("设置…", #selector(openSettings(_:)))
         preferences.keyEquivalent = ","
         preferences.keyEquivalentModifierMask = .command
         if !canShowSettings {
@@ -515,7 +531,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func scheduleScan() {
         refreshTask?.cancel()
         let task = DispatchWorkItem { [weak self] in
-            self?.scan(force: true)
+            guard let self else { return }
+            // Preserve notifications received mid-scan. Intermediate writes
+            // inside an installer should not reset an unchanged live grid.
+            if scanInFlight { needsRescan = true }
+            else { scan() }
         }
         refreshTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: task)
@@ -537,7 +557,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             #else
             let defaults = UserDefaults.standard
             #endif
-            let result = autoreleasepool { AppCatalog.discover(sources: entries, defaults: defaults) }
+            let result = autoreleasepool {
+                AppCatalog.discover(sources: entries, defaults: defaults, watchInstallation: monitor.watchInstallation)
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 scanInFlight = false
@@ -549,6 +571,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     scan(force: true)
                     return
                 }
+                // A write can land between reading a missing file and watching
+                // it. Recheck each new stage once, then wait for file events.
+                let recheck = !monitor.pendingInstallations.isSubset(of: sourceMonitor?.pendingInstallations ?? [])
                 sourceMonitor = monitor
                 if collections.recovery == nil { result.persistHistory() }
                 if settings.customIssues != result.issues { settings.customIssues = result.issues }
@@ -570,6 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if needsRescan {
                     needsRescan = false
                     scan(force: true)
+                } else if recheck {
+                    scheduleScan()
                 }
             }
         }

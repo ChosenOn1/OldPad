@@ -810,7 +810,7 @@ final class PageDeck: TopView {
         let changed = target != page
         if changed { select(nil) }
         page = target
-        onPage?(page, pageCount, changed && handoff)
+        onPage?(page, pageCount, changed)
         if handoff, let metal {
             position = end
             movePages()
@@ -914,15 +914,25 @@ final class PageDeck: TopView {
         }
     }
 
-    private func item(at point: CGPoint) -> Tile? {
+    private func item(at point: CGPoint, followShift: Bool = false) -> Tile? {
         let current = visiblePosition
         for (index, group) in pages {
             let local = CGPoint(x: point.x - (CGFloat(index) - current) * bounds.width, y: point.y)
             guard group.bounds.contains(local) else { continue }
-            for tile in group.tiles where tile.frame.contains(local) {
-                if let large = tile.large,
-                   let member = large.hit(CGPoint(x: local.x - tile.frame.minX, y: local.y - tile.frame.minY),
-                                          count: tile.members.count) { return tile.members[member] }
+            for tile in group.tiles {
+                let frame = followShift ? GridMotion.visibleFrame(tile) : tile.frame
+                guard frame.contains(local) else { continue }
+                if let large = tile.large {
+                    let inner = CGPoint(x: local.x - frame.minX, y: local.y - frame.minY)
+                    if followShift {
+                        let inset = large.icon * 0.09
+                        if let member = tile.members.first(where: {
+                            GridMotion.visibleFrame($0).insetBy(dx: inset, dy: inset).contains(inner)
+                        }) { return member }
+                    } else if let member = large.hit(inner, count: tile.members.count) {
+                        return tile.members[member]
+                    }
+                }
                 return tile
             }
         }
@@ -1006,7 +1016,8 @@ final class PageDeck: TopView {
 
     override func rightMouseDown(with event: NSEvent) {
         guard !tracking, metal == nil, snap == nil,
-              let tile = tile(near: convert(event.locationInWindow, from: nil)) else { return }
+              let tile = item(at: convert(event.locationInWindow, from: nil), followShift: true),
+              currentRange.contains(tile.container?.number ?? tile.number) else { return }
         cancelPress()
         onContext?(tile, event)
     }
@@ -1019,13 +1030,13 @@ final class PageDeck: TopView {
         cancelHold()
         let p = convert(event.locationInWindow, from: nil)
         mouseStart = p
-        mouseItem = item(at: p)
+        // Track the pressed tile separately so pickup never flashes a selection
+        // or replaces the current keyboard or search highlight.
+        mouseItem = item(at: p, followShift: true)
         dragged = false
         guard let mouseItem else { return }
         let parent = mouseItem.container ?? mouseItem
         guard currentRange.contains(parent.number) else { return }
-        if mouseItem.large == nil { select(parent.number, member: mouseItem.container == nil ? nil : mouseItem.number) }
-        else { select(nil) }
         guard !tracking, snap == nil, metal == nil, onLift != nil else { return }
         threeAtPress = pickupSource
         let task = DispatchWorkItem { [weak self] in self?.liftPressedIcon() }
@@ -1053,13 +1064,11 @@ final class PageDeck: TopView {
         cancelHold()
         guard mouseStart != nil else { return }
         mouseStart = nil
-        let end = item(at: convert(event.locationInWindow, from: nil))
+        let end = item(at: convert(event.locationInWindow, from: nil), followShift: true)
         if dragged { finish(time: event.timestamp) }
         else if end === mouseItem {
             if let end { activate(end.item) }
             else { onBlank?() }
-        } else if mouseItem != nil {
-            select(nil)
         }
     }
 }

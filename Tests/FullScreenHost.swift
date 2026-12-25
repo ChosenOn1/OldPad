@@ -1,12 +1,14 @@
 import AppKit
 
-// A separate foreground app creates a real full-screen Space for the settings menu test.
+// A separate foreground app covers the center of the desktop or creates a full-screen Space.
 @MainActor
 final class FullScreenHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    private let desktop = CommandLine.arguments.contains("--desktop")
     private var window: NSWindow!
     private var entered = false
     private var ready = false
+    private var refocused = false
     private var stopping = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,12 +21,12 @@ final class FullScreenHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = NSWindow(contentRect: .init(origin: .zero, size: frame.size),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false, screen: screen)
         window.setFrame(frame, display: false)
-        window.title = "OldPad 全屏测试"
+        window.title = desktop ? "OldPad 桌面窗口测试" : "OldPad 全屏测试"
         window.collectionBehavior = [.fullScreenPrimary]
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.async { self.window.toggleFullScreen(nil) }
+        if !desktop { DispatchQueue.main.async { self.window.toggleFullScreen(nil) } }
         Timer.scheduledTimer(timeInterval: 0.1, target: self, selector: #selector(checkState), userInfo: nil, repeats: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 50) { NSApp.terminate(nil) }
     }
@@ -40,8 +42,13 @@ final class FullScreenHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if entered { window.toggleFullScreen(nil) } else { NSApp.terminate(nil) }
             return
         }
-        guard entered, !ready, NSApp.isActive, window.isKeyWindow, window.isOnActiveSpace,
-              window.styleMask.contains(.fullScreen) else { return }
+        if desktop, ready, !refocused, FileManager.default.fileExists(atPath: folder.appendingPathComponent("refocus").path) {
+            refocused = true
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        guard !ready, NSApp.isActive, window.isKeyWindow, window.isOnActiveSpace,
+              desktop || (entered && window.styleMask.contains(.fullScreen)) else { return }
         let info = "\(getpid()) \(window.windowNumber)"
         do {
             try info.write(to: folder.appendingPathComponent("ready"), atomically: true, encoding: .utf8)
@@ -53,7 +60,7 @@ final class FullScreenHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 MainActor.assumeIsolated {
-    guard CommandLine.arguments.count == 3 else { exit(2) }
+    guard (3...4).contains(CommandLine.arguments.count) else { exit(2) }
     let app = NSApplication.shared
     let host = FullScreenHost()
     app.setActivationPolicy(.regular)

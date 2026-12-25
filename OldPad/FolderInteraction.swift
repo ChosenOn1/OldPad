@@ -92,12 +92,6 @@ private final class DragIcon: TopView {
         layer?.contents = bitmap
         layer?.contentsGravity = .resizeAspect
     }
-    func liftShadow() {
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.28
-        layer?.shadowOffset = CGSize(width: 0, height: -4)
-        layer?.shadowRadius = 6
-    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -199,6 +193,7 @@ final class FolderController: NSObject {
     private(set) var panel: FolderPanel? {
         didSet { surface.layoutNotice() }
     }
+    private var outgoing: FolderPanel?
     var hiddenAppsPage: Int? { panel?.showsHiddenApps == true ? panel?.deck.page : nil }
     private var drag: IconDrag?
     private var landing: (icon: DragIcon, tile: Tile, grid: PageDeck)?
@@ -327,26 +322,43 @@ final class FolderController: NSObject {
         return images
     }
 
-    private func animate(_ view: NSView, key: String, from: Any, to: Any, duration: Double) {
-        guard !reduceMotion else { return }
-        let animation = CABasicAnimation(keyPath: key)
-        animation.fromValue = from
-        animation.toValue = to
-        animation.duration = duration
-        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.19, 0.81, 0.28, 1)
-        if let rate = surface.window?.screen?.maximumFramesPerSecond, rate > 60 {
-            let hz = Float(rate)
-            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: hz, preferred: hz)
+    private func folderOrigin(_ sheet: FolderPanel) -> CGRect? {
+        guard let id = sheet.folder?.id else { return nil }
+        if let index = root.currentRange.first(where: { root.entry(at: $0)?.folder?.id == id }),
+           let icon = root.tile(at: index)?.iconView {
+            return icon.convert(icon.bounds, to: surface)
         }
-        view.layer?.add(animation, forKey: key)
+        // A preview over an ungrouped app has no saved folder ID yet.
+        if let drag, drag.onRoot, !drag.hoverFrame.isEmpty { return drag.hoverFrame }
+        return nil
     }
 
-    private func centeredScale(_ view: NSView, _ scale: CGFloat) -> CATransform3D {
-        let anchor = view.layer?.anchorPoint ?? CGPoint(x: 0.5, y: 0.5)
-        var transform = CATransform3DMakeScale(scale, scale, 1)
-        transform.m41 = (0.5 - anchor.x) * view.bounds.width * (1 - scale)
-        transform.m42 = (0.5 - anchor.y) * view.bounds.height * (1 - scale)
+    private func folded(_ sheet: FolderPanel) -> CATransform3D {
+        let view = sheet.motionView
+        guard let box = sheet.sourceFrame else { return GridMotion.centeredScale(view, 0.94) }
+        // All three frames are in launcher coordinates. Aim the card's center
+        // at the icon, accounting for the title above it.
+        let card = sheet.cardFrame
+        let scale = max(0.12, min(0.32, box.width / card.width))
+        var transform = GridMotion.centeredScale(view, scale)
+        transform.m41 += box.midX - view.frame.midX - (card.midX - view.frame.midX) * scale
+        transform.m42 += box.midY - view.frame.midY - (card.midY - view.frame.midY) * scale
         return transform
+    }
+
+    // Commit the final grid and folder together, including interrupted transitions.
+    private func finishTransition() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let previous = outgoing
+        outgoing = nil
+        let layer = (previous ?? panel)?.motionView.layer
+        layer?.removeAnimation(forKey: "transform")
+        layer?.removeAnimation(forKey: "opacity")
+        previous?.removeFromSuperview()
+        previous?.deck.clear()
+        surface.content.isHidden = panel != nil
+        CATransaction.commit()
     }
 
     @discardableResult
@@ -369,6 +381,10 @@ final class FolderController: NSObject {
                          reusing artwork: GridArtwork) -> FolderPanel {
         cancelLocation()
         finishLanding()
+        let returning = outgoing.flatMap { sheet -> (transform: CATransform3D, opacity: Float)? in
+            guard case .folder(let folder) = content, sheet.folder?.id == folder.id else { return nil }
+            return sheet.visibleMotion
+        }
         detachPanel()
         let sheet = FolderPanel(content: content, root: root.geo, icons: surface.icons, page: page, reusing: artwork)
         root.arrange(true, preservingSelection: sheet.showsHiddenApps)
@@ -388,23 +404,36 @@ final class FolderController: NSObject {
             guard let self, let sheet, panel === sheet, !dragging, surface.confirmation == nil else { return }
             root.onPress?(app)
         }
-        surface.content.isHidden = true
         surface.addSubview(sheet, positioned: .above, relativeTo: surface.content)
         surface.window?.makeFirstResponder(sheet)
-        if animateEntry {
-            animate(sheet, key: "opacity", from: 0.1, to: 1, duration: 0.16)
-            animate(sheet, key: "transform", from: NSValue(caTransform3D: centeredScale(sheet, 0.94)),
-                    to: NSValue(caTransform3D: CATransform3DIdentity), duration: 0.20)
+        sheet.sourceFrame = folderOrigin(sheet)
+        // Switch the grid immediately. Only the folder card and title animate.
+        surface.content.isHidden = true
+        if animateEntry && !reduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { [weak self, weak sheet] in
+                guard let self, let sheet, panel === sheet else { return }
+                finishTransition()
+            }
+            let expands = sheet.sourceFrame != nil
+            let start = returning?.transform ?? folded(sheet)
+            GridMotion.animate(sheet.motionView, key: "opacity", from: returning?.opacity ?? 0.1, to: 1, duration: 0.16)
+            GridMotion.animate(sheet.motionView, key: "transform", from: NSValue(caTransform3D: start),
+                    to: NSValue(caTransform3D: CATransform3DIdentity), duration: expands ? 0.28 : 0.20,
+                    curve: expands ? GridMotion.settle : GridMotion.easeOut)
+            CATransaction.commit()
         }
         return sheet
     }
 
     private func detachPanel() {
-        guard let sheet = panel else { return }
-        sheet.finishEditing(commit: true)
-        sheet.deck.clear()
-        sheet.removeFromSuperview()
-        panel = nil
+        if let sheet = panel {
+            sheet.finishEditing(commit: true)
+            panel = nil
+            outgoing = sheet
+        }
+        finishTransition()
     }
 
     // Only the displayed grid changes during extraction. Keep the stored
@@ -427,7 +456,12 @@ final class FolderController: NSObject {
     private func close(extracting session: IconDrag? = nil) {
         cancelLocation()
         finishLanding()
-        detachPanel()
+        guard let sheet = panel else { return }
+        let live = sheet.visibleMotion
+        sheet.finishEditing(commit: true)
+        sheet.retire()
+        panel = nil
+        outgoing = sheet
         surface.content.isHidden = false
         if let session {
             let pages = extractionPreview(renamed ? home : root.layout, for: session)
@@ -440,7 +474,27 @@ final class FolderController: NSObject {
             root.arrange(false)
         }
         surface.window?.makeFirstResponder(surface.field)
-        animate(surface.content, key: "opacity", from: 0.35, to: 1, duration: 0.15)
+        sheet.sourceFrame = folderOrigin(sheet) ?? sheet.sourceFrame
+        guard !reduceMotion, sheet.sourceFrame != nil else {
+            finishTransition()
+            return
+        }
+        // Keep only the visual layer alive until the flight finishes. A
+        // reopen, refresh or dismissal may supersede this exact sheet.
+        let start = live?.transform ?? CATransform3DIdentity
+        let opacity = live?.opacity ?? 1
+        let duration = drag == nil ? 0.22 : 0.16
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self, weak sheet] in
+            guard let self, let sheet, outgoing === sheet else { return }
+            finishTransition()
+        }
+        sheet.motionView.alphaValue = 0
+        GridMotion.animate(sheet.motionView, key: "opacity", from: opacity, to: 0, duration: duration, curve: GridMotion.retract)
+        GridMotion.animate(sheet.motionView, key: "transform", from: NSValue(caTransform3D: start),
+                to: NSValue(caTransform3D: folded(sheet)), duration: duration, curve: GridMotion.retract)
+        CATransaction.commit()
     }
 
     private func endDrag() {
@@ -461,11 +515,9 @@ final class FolderController: NSObject {
         drag?.icon.removeFromSuperview()
         endDrag()
         root.cancelPress()
-        if panel != nil {
-            detachPanel()
-            surface.content.isHidden = false
-            surface.window?.makeFirstResponder(surface.field)
-        }
+        let wasOpen = panel != nil
+        detachPanel()
+        if wasOpen { surface.window?.makeFirstResponder(surface.field) }
         renamed = false
     }
 
@@ -585,7 +637,13 @@ final class FolderController: NSObject {
               let image = tile.dragImage, tile.window != nil,
               (surface.field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
         panel?.finishEditing(commit: true)
-        let box = tile.iconView.convert(tile.iconView.bounds, to: surface)
+        var box = tile.iconView.convert(tile.iconView.bounds, to: surface)
+        // A second three-finger gesture can pick up a moving neighbor.
+        for moving in [tile, tile.container].compactMap({ $0 }) {
+            let shown = GridMotion.visibleFrame(moving)
+            guard !shown.isNull else { return false }
+            box = box.offsetBy(dx: shown.minX - moving.frame.minX, dy: shown.minY - moving.frame.minY)
+        }
         let query = panel == nil && !surface.query.isEmpty ? surface.query : nil
         var group = tile.container?.item.folder?.id ?? panel?.folder?.id
         var rootIndex: Int? = panel == nil && tile.container == nil ? tile.number : nil
@@ -623,13 +681,12 @@ final class FolderController: NSObject {
         grid.arrange(true)
         tile.alphaValue = 0
         surface.addSubview(session.icon)
-        session.icon.liftShadow()
         session.icon.alphaValue = 0.86
         if !reduceMotion {
-            let lifted = centeredScale(session.icon, 1.06)
+            let lifted = GridMotion.centeredScale(session.icon, 1.06)
             session.icon.layer?.transform = lifted
-            animate(session.icon, key: "transform", from: NSValue(caTransform3D: CATransform3DIdentity),
-                    to: NSValue(caTransform3D: lifted), duration: 0.12)
+            GridMotion.animate(session.icon, key: "transform", from: NSValue(caTransform3D: CATransform3DIdentity),
+                               to: NSValue(caTransform3D: lifted), duration: 0.13, curve: GridMotion.settle)
         }
         return true
     }
@@ -639,7 +696,7 @@ final class FolderController: NSObject {
         let current = layer.presentation() ?? layer
         let start = current.transform
         let brightness = current.shadowOpacity
-        let transform = active && !reduceMotion ? centeredScale(icon, 1.10) : CATransform3DIdentity
+        let transform = active && !reduceMotion ? GridMotion.centeredScale(icon, 1.10) : CATransform3DIdentity
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if active {
@@ -653,8 +710,8 @@ final class FolderController: NSObject {
         layer.shadowOpacity = active ? 0.14 : 0
         layer.transform = transform
         CATransaction.commit()
-        animate(icon, key: "shadowOpacity", from: brightness, to: layer.shadowOpacity, duration: 0.12)
-        animate(icon, key: "transform", from: NSValue(caTransform3D: start),
+        GridMotion.animate(icon, key: "shadowOpacity", from: brightness, to: layer.shadowOpacity, duration: 0.12)
+        GridMotion.animate(icon, key: "transform", from: NSValue(caTransform3D: start),
                 to: NSValue(caTransform3D: transform), duration: 0.12)
     }
 
@@ -674,7 +731,7 @@ final class FolderController: NSObject {
         session.hoverFrame = .zero
         session.enteredPreview = false
         if let group = session.target, let metrics = group.large {
-            for tile in group.members { tile.frame = metrics.frame(tile.number) }
+            shiftMembers(group, metrics: metrics, order: nil)
         }
         session.memberGap = nil
         session.memberPreview = nil
@@ -881,7 +938,7 @@ final class FolderController: NSObject {
             session.ring.frame = session.hoverFrame
             session.ring.layer?.cornerRadius = session.hoverFrame.width * 0.24
             surface.addSubview(session.ring, positioned: .below, relativeTo: session.icon)
-            animate(session.ring, key: "opacity", from: 0, to: 1, duration: 0.11)
+            GridMotion.animate(session.ring, key: "opacity", from: 0, to: 1, duration: 0.11)
         }
         scheduleHover(session, over: target)
     }
@@ -935,6 +992,17 @@ final class FolderController: NSObject {
         return grid.tile(at: i)?.members.first { $0.item.app?.iconID == session.source.item.app?.iconID }
     }
 
+    private func shiftMembers(_ group: Tile, metrics: LargeFolderMetrics, order: GridReorder?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let animate = !reduceMotion
+        for tile in group.members where tile.number != order?.source {
+            let slot = order?.position(of: tile.number) ?? tile.number
+            GridMotion.move(tile, to: metrics.frame(slot).origin, stride: metrics.stride, animated: animate)
+        }
+        CATransaction.commit()
+    }
+
     private func previewMember(_ session: IconDrag, in group: Tile, metrics: LargeFolderMetrics, at point: CGPoint) {
         if session.target !== group {
             clearTarget(session)
@@ -952,9 +1020,7 @@ final class FolderController: NSObject {
         guard source != nil || store.canAdd(app, to: folder.id) else { return }
         let order = GridReorder(source: source, gap: gap)
         session.memberPreview = order.destination == source ? nil : order
-        for tile in group.members where tile.number != source {
-            tile.frame = metrics.frame(order.position(of: tile.number))
-        }
+        shiftMembers(group, metrics: metrics, order: order)
         guard order.destination != source else { return }
         let frame = metrics.frame(order.destination)
         session.ring.frame = group.convert(frame, to: surface).insetBy(dx: metrics.icon * 0.08, dy: metrics.icon * 0.08)
@@ -1097,16 +1163,19 @@ final class FolderController: NSObject {
                   let app = session.source.item.app, let target = session.target,
                   store.moveHidden(app, to: target.number, catalog: catalog) else { cancel(); return }
             let grid = sheet.deck
-            let shifts = unfinishedShifts(session)
+            let shifts = GridMotion.Snapshot(grid)
             let artwork = grid.visibleArtwork()
             endDrag()
             grid.displayGrid(store.hiddenApps(in: catalog).map(GridItem.app), at: grid.page, reusing: artwork)
-            finishShifts(shifts, in: grid)
+            shifts.resume(in: grid)
             land(session, on: grid.tile(at: target.number), in: grid)
             return
         }
         if session.onRoot, let panel, !panel.cardFrame.contains(point),
            !session.hoverFrame.contains(point) { cancel(); return }
+        // Capture before applying an unexpired dwell. A quick drop has no
+        // committed presentation frame from which to infer the old positions.
+        let shifts = GridMotion.Snapshot(panel?.deck ?? root)
         let direct = session.thumbnails?.page(at: point)
         // A thumbnail can target a different page. Keep its insertion gap
         // out of the visible page's preview, especially if the drop fails.
@@ -1125,10 +1194,8 @@ final class FolderController: NSObject {
             gap = session.reorder?.gap
         }
         guard commit(session, page: direct ?? root.page, gap: gap) else { cancel(); return }
-        // Root shifts do not belong to the members of the opened folder.
-        if session.onRoot, session.target != nil { session.reorder = nil }
         endDrag()
-        presentResult(session)
+        presentResult(session, shifts: shifts)
     }
 
     private func commit(_ session: IconDrag, page: Int, gap: Int?) -> Bool {
@@ -1200,12 +1267,11 @@ final class FolderController: NSObject {
         }
     }
 
-    private func presentResult(_ session: IconDrag) {
+    private func presentResult(_ session: IconDrag, shifts: GridMotion.Snapshot) {
         defer { surface.updateHint() }
         let pages = home
         let items = pages.items
         let artwork = layoutArtwork(session)
-        let shifts = unfinishedShifts(session)
         let destination: Int?
         switch session.source.item {
         case .folder(let folder):
@@ -1215,7 +1281,7 @@ final class FolderController: NSObject {
         }
         if let index = destination {
             root.displayPages(pages, at: pages.page(of: index) ?? 0, reusing: artwork)
-            finishShifts(shifts, in: root)
+            shifts.resume(in: root)
             land(session, on: root.tile(at: index), in: root)
             return
         }
@@ -1232,8 +1298,8 @@ final class FolderController: NSObject {
         // new folders, whose permanent ID is assigned during the drop.
         if folder.isLarge || panel == nil {
             detachPanel()
-            surface.content.isHidden = false
             root.displayPages(pages, at: pages.page(of: index) ?? 0, reusing: artwork)
+            shifts.resume(in: root)
             let tile = root.tile(at: index)
             if folder.isLarge {
                 let member = tile?.members.first { $0.item.app?.iconID == iconID }
@@ -1242,7 +1308,7 @@ final class FolderController: NSObject {
                 // Reveal the new thumbnail only once the floating icon arrives.
                 if !reduceMotion, let tile, folder.preview.indices.contains(slot),
                    let previous = FolderArtwork.beforeAppend(folder, reusing: artwork) {
-                    animate(tile.iconView, key: "contents", from: previous, to: previous, duration: 0.22)
+                    GridMotion.animate(tile.iconView, key: "contents", from: previous, to: previous, duration: 0.25)
                 }
                 land(session, on: tile, in: root, folderSlot: slot)
             }
@@ -1253,7 +1319,7 @@ final class FolderController: NSObject {
         root.displayPages(pages, at: pages.page(of: index) ?? 0, covered: true, reusing: artwork)
         renamed = false
         let sheet = show(folder, page: slot / root.geo.capacity, animateEntry: false, reusing: artwork)
-        finishShifts(shifts, in: sheet.deck)
+        shifts.resume(in: sheet.deck)
         land(session, on: sheet.deck.tile(at: slot), in: sheet.deck)
     }
 
@@ -1324,7 +1390,7 @@ final class FolderController: NSObject {
                     session.previewCells[to] = .item(index)
                 }
             }
-            guard let tile = grid.tile(at: index), let layer = tile.layer else { continue }
+            guard let tile = grid.tile(at: index) else { continue }
             if dissolves(tile.item, moving: session) {
                 // A 2-member group will become a single app. Preview that
                 // footprint without destroying the source views needed by Esc.
@@ -1350,46 +1416,12 @@ final class FolderController: NSObject {
                 tile.isHidden = false
             }
             guard from != to else { continue }
-            let start = layer.presentation()?.position.x ?? layer.position.x
-            layer.removeAnimation(forKey: "position.x")
-            layer.removeAnimation(forKey: "opacity")
-            // A full page loses one end tile when inserting from another page.
+            // Only an item moving between visible slots has an old position.
             tile.isHidden = !(0..<geo.capacity).contains(to)
             guard !tile.isHidden else { continue }
-            tile.setFrameOrigin(geo.tile(to, large: tile.item.isLarge).origin)
-            guard animateShift else { continue }
-            let end = layer.position.x
-            // Enter from the row edge instead of sweeping across every column.
-            let wrapped = from < 0 || from / geo.columns != to / geo.columns
-            let edge = end + (from < to ? -1 : 1) * geo.dx * 0.35
-            if wrapped { animate(tile, key: "opacity", from: 0, to: 1, duration: 0.13) }
-            animate(tile, key: "position.x", from: wrapped ? edge : start, to: end, duration: 0.16)
-        }
-    }
-
-    // A quick release may rebuild the page partway through a slide. Continue
-    // from its on-screen position, without replaying any completed shifts.
-    private typealias ShiftState = (x: CGFloat, opacity: Float)
-
-    private func unfinishedShifts(_ session: IconDrag) -> [Int: ShiftState] {
-        guard let order = session.reorder, !reduceMotion else { return [:] }
-        let grid = panel?.deck ?? root
-        var shifts = [Int: ShiftState]()
-        for index in grid.currentRange where index != order.source {
-            guard let tile = grid.tile(at: index), !tile.isHidden, let layer = tile.layer,
-                  layer.animation(forKey: "position.x") != nil, let live = layer.presentation() else { continue }
-            let distance = abs(live.position.x - layer.position.x)
-            guard distance <= grid.geo.dx + 1, distance > 0.5 || live.opacity < 1 else { continue }
-            shifts[order.position(of: index) - grid.currentRange.lowerBound] = (live.position.x, live.opacity)
-        }
-        return shifts
-    }
-
-    private func finishShifts(_ shifts: [Int: ShiftState], in grid: PageDeck) {
-        for (slot, start) in shifts {
-            guard slot < grid.currentRange.count, let tile = grid.tile(at: grid.currentRange.lowerBound + slot), let end = tile.layer?.position.x else { continue }
-            animate(tile, key: "position.x", from: start.x, to: end, duration: 0.12)
-            if start.opacity < 1 { animate(tile, key: "opacity", from: start.opacity, to: 1, duration: 0.10) }
+            let box = geo.tile(to, large: tile.item.isLarge)
+            GridMotion.move(tile, to: box.origin, stride: CGSize(width: geo.dx, height: geo.dy),
+                            animated: animateShift && (0..<geo.capacity).contains(from))
         }
     }
 
@@ -1410,7 +1442,12 @@ final class FolderController: NSObject {
         landing = (icon, tile, grid)
         guard !reduceMotion, let layer = icon.layer else { finishLanding(); return }
         let destination = tile.iconView.convert(tile.iconView.bounds, to: surface)
-        let before = layer.position
+        // The lift can still be in flight, and a large group's member can
+        // have a different size from its new home in the main grid.
+        let live = layer.presentation() ?? layer
+        let liftedWidth = icon.bounds.width * live.transform.m11
+        let initialOpacity = live.opacity
+        let center = CGPoint(x: icon.frame.midX, y: icon.frame.midY)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self, weak icon] in
@@ -1425,17 +1462,22 @@ final class FolderController: NSObject {
             let visible = tile.item.folder?.preview.indices.contains(folderSlot) == true
             let frame = FolderArtwork.memberFrame(visible ? folderSlot : 4, in: destination)
             icon.setFrameOrigin(CGPoint(x: frame.midX - icon.bounds.midX, y: frame.midY - icon.bounds.midY))
-            layer.transform = centeredScale(icon, frame.width / icon.bounds.width)
+            layer.transform = GridMotion.centeredScale(icon, frame.width / icon.bounds.width)
             if !visible { opacity = 0 }
         } else {
             icon.frame = destination
         }
         icon.alphaValue = opacity
-        layer.shadowOpacity = 0
-        animate(icon, key: "position", from: NSValue(point: before), to: NSValue(point: layer.position), duration: 0.22)
-        animate(icon, key: "transform", from: NSValue(caTransform3D: centeredScale(icon, 1.06)),
-                to: NSValue(caTransform3D: layer.transform), duration: 0.22)
-        animate(icon, key: "opacity", from: 0.86, to: opacity, duration: 0.18)
+        let dx = center.x - icon.frame.midX, dy = center.y - icon.frame.midY
+        let before = CGPoint(x: layer.position.x + dx, y: layer.position.y + dy)
+        let scale = GridMotion.centeredScale(icon, liftedWidth / max(1, icon.bounds.width))
+        let duration = 0.15 + 0.10 * min(1, hypot(dx, dy) / (grid.geo.dx * 2.5))
+        GridMotion.animate(icon, key: "position", from: NSValue(point: before), to: NSValue(point: layer.position),
+                           duration: duration, curve: GridMotion.settle)
+        GridMotion.animate(icon, key: "transform", from: NSValue(caTransform3D: scale),
+                           to: NSValue(caTransform3D: layer.transform), duration: duration,
+                           curve: folderSlot == nil ? GridMotion.settle : GridMotion.easeOut)
+        GridMotion.animate(icon, key: "opacity", from: initialOpacity, to: opacity, duration: duration * 0.9)
         CATransaction.commit()
     }
 
