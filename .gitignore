@@ -10,6 +10,8 @@ DerivedData/
 /Local/
 /generated_images/
 *.app/
+*.dmg
+*.pkg
 *.mp4
 *.mov
 
@@ -25,6 +27,9 @@ DerivedData/
 *.xcarchive/
 *.p12
 *.p8
+*.pem
+*.key
+*.pfx
 *.mobileprovision
 *.provisionprofile
 .env

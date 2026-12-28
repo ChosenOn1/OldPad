@@ -16,17 +16,13 @@ struct AutomaticUpdateSetting: View {
     @ObservedObject var updates: AppUpdater
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic)) {
-                HStack { Text("自动更新"); Spacer() }
-            }
-            .toggleStyle(.switch)
-            .accessibilityLabel("自动更新")
-            .disabled(!updates.isConfigured || updates.phase == .installing)
-            Text("自动下载新版本，退出 OldPad 时安装。")
-                .font(.callout).foregroundStyle(.secondary).lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }.padding(.vertical, 11)
+        Toggle(isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic)) {
+            HStack { Text("自动更新"); Spacer() }
+        }
+        .toggleStyle(.switch)
+        .accessibilityLabel("自动更新")
+        .disabled(!updates.isConfigured || updates.phase == .installing)
+        .frame(minHeight: 40)
     }
 }
 
