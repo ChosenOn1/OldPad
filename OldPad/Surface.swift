@@ -46,11 +46,14 @@ final class PageDots: TopView {
     private final class Marks: TopView {
         var count = 1
         var spacing: CGFloat = 16
+        var moons = [CAShapeLayer]()
+        var skipped: Int? { didSet { if oldValue != skipped { needsDisplay = true } } }
 
         override func draw(_ dirtyRect: NSRect) {
+            guard moons.isEmpty else { return }
             let radius = min(4, spacing * 0.32)
             (count == 1 ? NSColor.labelColor : .tertiaryLabelColor).setFill()
-            for i in 0..<count {
+            for i in 0..<count where i != skipped {
                 let x = bounds.midX + (CGFloat(i) - CGFloat(count - 1) / 2) * spacing
                 NSBezierPath(ovalIn: CGRect(x: x - radius, y: bounds.midY - radius,
                                             width: 2 * radius, height: 2 * radius)).fill()
@@ -59,8 +62,73 @@ final class PageDots: TopView {
     }
 
     var onPick: ((Int) -> Void)?
+    var moonlit = false {
+        didSet {
+            guard moonlit != oldValue else { return }
+            selection.layer?.removeAnimation(forKey: "position.x")
+            selection.isHidden = moonlit || marker.superlayer != nil
+            rebuildMoons()
+        }
+    }
+    private let marker = CALayer()
+    var festival: Festival? {
+        didSet {
+            guard oldValue != festival else { return }
+            if festival != nil { marks.wantsLayer = true }
+            marker.contents = festival.flatMap { FestivalArt.marker($0) }
+            placeMarker(animate: false)
+        }
+    }
+    #if OLDPAD_QA
+    var visibleFestival: Festival? { !isHidden && marker.superlayer != nil ? festival : nil }
+    #endif
+
+    private func placeMarker(animate: Bool) {
+        guard !isHidden, marks.count > 1, marker.contents != nil, let host = marks.layer else {
+            marker.removeAllAnimations()
+            marker.removeFromSuperlayer()
+            marks.skipped = nil
+            selection.isHidden = moonlit
+            return
+        }
+        let start = (marker.presentation() ?? marker).position.x
+        let slide = animate && marker.superlayer != nil && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        marker.removeAllAnimations()
+        if marker.superlayer !== host { host.addSublayer(marker) }
+        selection.isHidden = true
+        marks.skipped = current
+        let size = min(14, marks.spacing * 0.9)
+        marker.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        marker.contentsGravity = .resizeAspect
+        marker.minificationFilter = .trilinear
+        marker.position = CGPoint(x: Self.padding + (CGFloat(current) + 0.5) * marks.spacing,
+                                  y: capsule.bounds.midY)
+        if slide {
+            let move = CABasicAnimation(keyPath: "position.x")
+            move.fromValue = start
+            move.toValue = marker.position.x
+            move.duration = 0.16
+            move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            marker.add(move, forKey: "position.x")
+            let bounce = CAKeyframeAnimation(keyPath: "transform.scale")
+            bounce.values = [1, 1, 1.15, 1]
+            bounce.keyTimes = [0, 0.56, 0.78, 1]
+            bounce.duration = 0.25
+            marker.add(bounce, forKey: "arrival")
+        }
+        CATransaction.commit()
+    }
     private let marks = Marks()
     private let selection = Marks()
+    #if OLDPAD_QA
+    var fullMoonIndex: Int? {
+        guard !isHidden, moonlit, marks.moons.count == marks.count, marks.count > 1 else { return nil }
+        return marks.moons.firstIndex { $0.opacity == 1 && $0.superlayer != nil }
+    }
+    #endif
     private var current = 0
     private static let padding: CGFloat = 8
     private lazy var capsule: LauncherCapsule = {
@@ -72,18 +140,22 @@ final class PageDots: TopView {
     }()
 
     func refresh(_ page: Int, count: Int, geo: GridGeometry, animate: Bool) {
+        let previous = current
         let transition = animate && !isHidden && count == marks.count && current != page
         isHidden = count < 2
         current = page
         guard !isHidden else {
             selection.layer?.removeAnimation(forKey: "position.x")
+            if festival != nil { placeMarker(animate: false) }
+            if moonlit { rebuildMoons() }
             return
         }
         let spacing = min(16, (geo.size.width - 32) / CGFloat(count))
         let width = CGFloat(count) * spacing + 2 * Self.padding
         frame = CGRect(x: (geo.size.width - width) / 2, y: (geo.dotY - 16).rounded(), width: width, height: 32)
         capsule.frame = bounds.insetBy(dx: 0, dy: 3)
-        if marks.count != count || marks.spacing != spacing {
+        let resized = marks.count != count || marks.spacing != spacing
+        if resized {
             marks.count = count
             marks.spacing = spacing
             selection.spacing = spacing
@@ -98,10 +170,85 @@ final class PageDots: TopView {
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: "position.x")
         selection.frame = CGRect(x: x - 4, y: capsule.bounds.midY - 4, width: 8, height: 8)
-        if transition && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        if festival != nil {
+            placeMarker(animate: transition)
+        } else if moonlit {
+            if resized || marks.moons.isEmpty {
+                rebuildMoons()
+            } else if previous != page {
+                let morph = transition && !ProcessInfo.processInfo.isLowPowerModeEnabled &&
+                            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                setPhase(previous, animate: morph)
+                setPhase(page, animate: morph)
+            }
+        } else if transition && !ProcessInfo.processInfo.isLowPowerModeEnabled {
             GridMotion.animate(selection, key: "position.x", from: start, to: layer.position.x, duration: 0.20)
         }
         CATransaction.commit()
+    }
+
+    // Each slot keeps its own phase, even when the selection crosses the midpoint.
+    // The two sides of the disk use matching cubic segments so CA can morph the
+    // terminator continuously from crescent to full and back.
+    private func setPhase(_ index: Int, animate: Bool) {
+        let disk = marks.moons[index]
+        let selected = index == current
+        let last = marks.count - 1
+        let depth = CGFloat(min(index, last - index)) / CGFloat(max(1, last / 2))
+        let lit: CGFloat = selected ? 1 : 0.32 + 0.38 * depth
+        let r = disk.bounds.midX
+        let sign: CGFloat = index < marks.count / 2 ? 1 : -1
+        let k = 1 - 2 * lit
+        let d = r * 0.5522847498
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r + sign * x, y: r + y) }
+        let path = CGMutablePath()
+        path.move(to: point(0, -r))
+        path.addCurve(to: point(r, 0), control1: point(d, -r), control2: point(r, -d))
+        path.addCurve(to: point(0, r), control1: point(r, d), control2: point(d, r))
+        path.addCurve(to: point(k * r, 0), control1: point(k * d, r), control2: point(k * r, d))
+        path.addCurve(to: point(0, -r), control1: point(k * r, -d), control2: point(k * d, -r))
+        path.closeSubpath()
+
+        if animate {
+            let live = disk.presentation() ?? disk
+            for key in ["path", "opacity", "shadowOpacity"] {
+                let change = CABasicAnimation(keyPath: key)
+                change.fromValue = live.value(forKey: key)
+                change.duration = 0.20
+                change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                disk.add(change, forKey: key)
+            }
+        } else {
+            disk.removeAllAnimations()
+        }
+        disk.path = path
+        disk.opacity = selected ? 1 : 0.69
+        disk.shadowOpacity = selected ? 0.6 : 0
+    }
+
+    private func rebuildMoons() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for disk in marks.moons { disk.removeFromSuperlayer() }
+        marks.moons.removeAll()
+        marks.needsDisplay = true
+        guard moonlit, !isHidden, marks.count > 1 else { return }
+        marks.wantsLayer = true
+        let r = min(4, marks.spacing * 0.32)
+        for i in 0..<marks.count {
+            let disk = CAShapeLayer()
+            let x = Self.padding + (CGFloat(i) + 0.5) * marks.spacing
+            disk.frame = CGRect(x: x - r, y: capsule.bounds.midY - r, width: 2 * r, height: 2 * r)
+            disk.fillColor = NSColor(srgbRed: 1, green: 213 / 255, blue: 104 / 255, alpha: 1).cgColor
+            disk.shadowColor = NSColor(srgbRed: 1, green: 184 / 255, blue: 60 / 255, alpha: 1).cgColor
+            disk.shadowRadius = r
+            disk.shadowOffset = .zero
+            disk.shadowPath = CGPath(ellipseIn: disk.bounds, transform: nil)
+            marks.moons.append(disk)
+            setPhase(i, animate: false)
+            marks.layer?.addSublayer(disk)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -132,11 +279,28 @@ final class Surface: TopView, NSTextFieldDelegate {
     lazy var organizer = FolderController(surface: self)
     var folderPanel: FolderPanel? { organizer.panel }
     private let dots = PageDots()
+    let eggs = PanelEggs()
+    var moonNight = false { didSet { refreshEggVisibility() } }
+
+    private var searchText: String {
+        field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func refreshEggVisibility() {
+        let visible = query.isEmpty && searchText.isEmpty && !content.isHidden
+            && confirmation == nil && window?.ignoresMouseEvents != true
+        dots.moonlit = moonNight && visible
+        dots.festival = visible && eggs.festival?.hasMarker == true ? eggs.festival : nil
+        eggs.updateVisibility(visible, in: self)
+    }
     var pageDotsFrame: CGRect { dots.frame }
     private let hint = NSTextField(labelWithString: "")
     private(set) var catalog: [AppEntry]?
     private(set) var query = "" {
-        didSet { updateGestureBanner() }
+        didSet {
+            refreshEggVisibility()
+            updateGestureBanner()
+        }
     }
     private var returnArtwork = GridArtwork()
     private(set) var lastPage: Int
@@ -144,6 +308,9 @@ final class Surface: TopView, NSTextFieldDelegate {
     var onContextMenu: ((NSMenu, NSPoint) -> Void)?
     var onClose: (() -> Void)?
     var onSettings: (() -> Void)?
+    #if DEBUG || OLDPAD_QA
+    var onEggDebug: (() -> Void)?
+    #endif
     var onGestureGuide: (() -> Void)?
     var onDismissGestureBanner: (() -> Void)?
     private(set) var gestureBanner: GestureBanner?
@@ -151,14 +318,21 @@ final class Surface: TopView, NSTextFieldDelegate {
     var onLaunchGroup: ((Tile) -> Void)?
     var onFailure: ((String) -> Void)?
     private(set) var confirmation: PanelConfirmation? {
-        didSet { (window as? LauncherPanel)?.menuBarCover.shade.isHidden = confirmation == nil }
+        didSet {
+            (window as? LauncherPanel)?.menuBarCover.shade.isHidden = confirmation == nil
+            refreshEggVisibility()
+        }
     }
     private var notice: PanelNotice? {
         didSet { updateGestureBanner() }
     }
     private var noticeRevision = 0
+    #if OLDPAD_QA
+    var moonVisible: Bool { dots.fullMoonIndex == deck.page }
+    var festivalMarker: Festival? { dots.visibleFestival }
     var noticeText: String? { notice?.message }
     var noticeKind: NoticeKind? { notice?.kind }
+    #endif
     var activeDragContact: () -> ThreeFingerContact? = { nil }
 
     init(geo: GridGeometry, icons: IconBank, page: Int, backdrop: CGImage, dim: Bool,
@@ -191,6 +365,11 @@ final class Surface: TopView, NSTextFieldDelegate {
         content.addSubview(hint, positioned: .below, relativeTo: deck)
         makeSearch(at: geo.search)
         organizer.connect()
+        deck.onLeaveGrid = { [weak self] in self?.eggs.stop() }
+        deck.onVisibleIconReady = { [weak self] in
+            guard let self else { return }
+            eggs.showIfReady(in: self)
+        }
         dots.onPick = { [weak self] page in self?.deck.go(page) }
         deck.onBlank = { [weak self] in self?.onClose?() }
         deck.onPage = { [weak self] index, count, animate in
@@ -256,9 +435,12 @@ final class Surface: TopView, NSTextFieldDelegate {
         content.addSubview(LauncherCapsule(frame: rect, content: pill))
     }
 
-    private var canOpenSettings: Bool {
-        confirmation == nil && folderPanel == nil && !organizer.dragging && appMenu.editor == nil &&
-            (field.currentEditor() as? NSTextView)?.hasMarkedText() != true
+    var canManageApps: Bool {
+        confirmation == nil && folderPanel == nil && !organizer.dragging && appMenu.editor == nil
+    }
+
+    var canOpenSettings: Bool {
+        canManageApps && (field.currentEditor() as? NSTextView)?.hasMarkedText() != true
     }
 
     func setGestureBanner(visible: Bool) {
@@ -266,6 +448,7 @@ final class Surface: TopView, NSTextFieldDelegate {
         guard visible, area.width >= GestureBanner.minimumWidth else {
             gestureBanner?.removeFromSuperview()
             gestureBanner = nil
+            eggs.avoid(eggObstruction)
             return
         }
         guard gestureBanner == nil else { return }
@@ -286,6 +469,13 @@ final class Surface: TopView, NSTextFieldDelegate {
 
     private func updateGestureBanner() {
         gestureBanner?.isHidden = !query.isEmpty || notice != nil
+        eggs.avoid(eggObstruction)
+    }
+
+    var eggObstruction: CGRect? {
+        if let notice { return notice.frame }
+        if let gestureBanner, !gestureBanner.isHidden { return gestureBanner.frame }
+        return nil
     }
 
     @objc private func options(_ sender: NSButton) {
@@ -304,6 +494,7 @@ final class Surface: TopView, NSTextFieldDelegate {
                  action: String, destructive: Bool, reply: @escaping (Bool) -> Void) {
         guard let window, window.isVisible, !window.ignoresMouseEvents, confirmation == nil,
               !organizer.dragging else { return reply(false) }
+        eggs.stop()
         organizer.cancelLocation()
         deck.cancelPress()
         folderPanel?.deck.cancelPress()
@@ -323,6 +514,7 @@ final class Surface: TopView, NSTextFieldDelegate {
 
     func layoutNotice() {
         notice?.place(in: deck.geo.feedbackArea, avoiding: folderPanel?.titleFrame)
+        if let notice { eggs.avoid(notice.frame) }
     }
 
     func showNotice(_ text: String, kind: NoticeKind = .warning) {
@@ -362,6 +554,7 @@ final class Surface: TopView, NSTextFieldDelegate {
         if !query.isEmpty, let apps { _ = collections.pages(apps, capacity: deck.geo.capacity, columns: deck.geo.columns) }
         reload(keeping: deck.selection?.url, preserveSearchPage: hiddenPage != nil)
         if let hiddenPage { organizer.showHiddenApps(page: hiddenPage, animateEntry: false) }
+        eggs.showIfReady(in: self)
     }
 
     func updateAppMetadata() {
@@ -396,8 +589,8 @@ final class Surface: TopView, NSTextFieldDelegate {
     // textDidChange path here would tear down that very session.
     func setDragQuery(_ value: String) {
         if !value.isEmpty && deck.page == lastPage { returnArtwork = deck.visibleArtwork() }
-        query = value
         field.stringValue = value
+        query = value
         if let editor = field.currentEditor() as? NSTextView {
             editor.string = value
             editor.setSelectedRange(NSRange(location: (value as NSString).length, length: 0))
@@ -410,12 +603,13 @@ final class Surface: TopView, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        eggs.stop()
+        refreshEggVisibility()
         guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-        search(field.stringValue)
+        search(searchText)
     }
 
-    private func search(_ value: String) {
-        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func search(_ text: String) {
         guard text != query else { return }
         organizer.reset()
         if query.isEmpty { returnArtwork = deck.visibleArtwork() }
@@ -460,9 +654,17 @@ final class Surface: TopView, NSTextFieldDelegate {
             if !field.stringValue.isEmpty || !query.isEmpty {
                 field.stringValue = ""
                 search("")
+                refreshEggVisibility()
                 window?.makeFirstResponder(field)
             } else { onClose?() }
-        case 36, 76: deck.openSelected()
+        case 36, 76:
+            #if DEBUG || OLDPAD_QA
+            if field.stringValue == "#oldpad-time" {
+                if !event.isARepeat && canOpenSettings { onEggDebug?() }
+                return true
+            }
+            #endif
+            deck.openSelected()
         case 123: deck.moveSelection(-1)
         case 124: deck.moveSelection(1)
         case 125: deck.moveSelection(deck.geo.columns)

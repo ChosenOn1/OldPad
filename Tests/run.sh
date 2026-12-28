@@ -1,13 +1,29 @@
 #!/bin/zsh
 set -euo pipefail
+if [[ $# -ne 1 || ${1:-} != --all ]]; then
+  print -u2 "Full suite only. After approval use ./Tests/run.sh --all. See Docs/Development.md for focused tests."
+  exit 64
+fi
 cd "$(dirname "$0")/.."
 mkdir -p .build
 awk -f Tests/CheckDialogs.awk OldPad/**/*.swift
 swiftFlags=(-swift-version 5 -warnings-as-errors -module-cache-path "$TMPDIR/OldPadModuleCache")
 xcrun swift "${swiftFlags[@]}" Tests/IconAssetsTest.swift
 xcrun swiftc "${swiftFlags[@]}" -target arm64-apple-macosx14.0 -parse-as-library -typecheck OldPad/*.swift
+xcrun swiftc "${swiftFlags[@]}" Tests/WindowTestMode.swift Tests/WindowTestModeTest.swift -o .build/WindowTestModeTest
+.build/WindowTestModeTest
 xcrun swiftc "${swiftFlags[@]}" OldPad/LaunchPolicy.swift Tests/LaunchPolicyTest.swift -o .build/LaunchPolicyTest
 .build/LaunchPolicyTest
+xcrun swiftc "${swiftFlags[@]}" OldPad/LoginItem.swift Tests/LoginItemTest.swift -o .build/LoginItemTest
+.build/LoginItemTest
+xcrun swiftc "${swiftFlags[@]}" OldPad/LauncherHotKey.swift Tests/LauncherHotKeyTest.swift -o .build/LauncherHotKeyTest
+.build/LauncherHotKeyTest
+xcrun swiftc "${swiftFlags[@]}" OldPad/EventTime.swift Tests/EventTimeTest.swift -o .build/EventTimeTest
+.build/EventTimeTest
+xcrun swiftc "${swiftFlags[@]}" OldPad/EggSchedule.swift Tests/EggScheduleTest.swift -o .build/EggScheduleTest
+.build/EggScheduleTest
+xcrun swiftc "${swiftFlags[@]}" -D DEBUG OldPad/EventTime.swift OldPad/EggSchedule.swift OldPad/Festival.swift Tests/FestivalTest.swift -o .build/FestivalTest
+.build/FestivalTest
 xcrun swiftc "${swiftFlags[@]}" OldPad/GestureDetection.swift Tests/GestureDetectionTest.swift -o .build/GestureDetectionTest
 .build/GestureDetectionTest
 xcrun swiftc "${swiftFlags[@]}" OldPad/AppCatalog.swift OldPad/LayoutStorage.swift OldPad/Collections.swift Tests/CatalogTest.swift -o .build/CatalogTest
@@ -32,4 +48,4 @@ cat OldPad/PinchMonitor.swift Tests/PinchTest.swift | xcrun swift "${swiftFlags[
 sources=(OldPad/*.swift)
 xcrun swiftc "${swiftFlags[@]}" -whole-module-optimization -target arm64-apple-macosx14.0 -parse-as-library \
   "${(@)sources:#OldPad/App.swift}" Tests/PageInteractionTest.swift -o .build/PageInteractionTest
-.build/PageInteractionTest
+.build/PageInteractionTest --all

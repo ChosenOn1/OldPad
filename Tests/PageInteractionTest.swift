@@ -26,29 +26,38 @@ private final class FlagTestDefaults: UserDefaults {
 @MainActor
 struct PageInteractionTest {
     static func main() async {
-        if CommandLine.arguments.contains("--launcher-controls") {
+        switch Array(CommandLine.arguments.dropFirst()) {
+        case ["--egg-isolation"]:
+            checkEggIsolation()
+            return
+        case ["--launcher-controls"]:
             checkLauncherControls()
             return
-        }
-        if CommandLine.arguments.contains("--feedback-only") {
+        case ["--feedback-only"]:
             checkGestureBanner()
             return
-        }
-        if CommandLine.arguments.contains("--grid-insertion") {
+        case ["--grid-insertion"]:
             await checkGridDwell()
             await checkPreviewTargets()
             return
-        }
-        if CommandLine.arguments.contains("--folder-transit") {
+        case ["--folder-transit"]:
             await checkFolderTransit()
             return
-        }
-        if CommandLine.arguments.contains("--shortcuts") {
+        case ["--large-groups"]:
+            await checkLargeGroups()
+            return
+        case ["--shortcuts"]:
             await checkShortcuts()
             return
+        case ["--all"]:
+            break
+        default:
+            fputs("Choose one of --egg-isolation, --launcher-controls, --feedback-only, --grid-insertion, --folder-transit, --large-groups, --shortcuts or --all.\n", stderr)
+            exit(64)
         }
         checkIconPreferences()
         checkPinchPreferences()
+        checkEggIsolation()
         checkLauncherControls()
         checkGestureBanner()
         checkFixedPages()
@@ -380,6 +389,10 @@ struct PageInteractionTest {
         }
         let create = "创建分身到", locate = "在启动台中定位", remove = "移除此入口"
         let source = root.tile(at: 0)!
+        store.rename(large, to: "办公")
+        let names = menu(source).item(withTitle: create)!.submenu!.items.map(\.title)
+        precondition(Set(names) == ["办公（Shortcut1、Shortcut2）", "办公（Shortcut3、Shortcut4）"])
+        store.rename(large, to: "开发")
         let initial = source.item.app!.iconID
         var clicked: NSMenu?
         surface.onContextMenu = { menu, _ in clicked = menu }
@@ -547,6 +560,52 @@ struct PageInteractionTest {
         PinchGesture.five.setEnabled(true, in: defaults)
         precondition(PinchGesture.enabled(in: defaults) == [.four, .five])
         print("OK independent pinch preferences and existing four-finger choice")
+    }
+
+    private static func checkEggIsolation() {
+        let suite = "OldPad.EggIsolation.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let oldLock = Date(timeIntervalSince1970: 1_798_156_800)
+        defaults.set(["date": oldLock, "id": UUID().uuidString], forKey: "OldPad.festivalClock")
+        let settings = SettingsWindow(defaults: defaults)
+
+        // A matching fixture makes Return observable without launching an actual app.
+        let command = "#oldpad-time"
+        let geo = GridGeometry(size: CGSize(width: 1024, height: 640), safeTop: 38)
+        let ui = Surface(geo: geo, icons: IconBank(), page: 0, backdrop: Wallpaper.dusk(), dim: false)
+        let window = TestWindow(contentRect: ui.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = ui
+        defer { window.contentView = nil }
+        let fixture = AppEntry(url: URL(fileURLWithPath: "/tmp/EggFixture.app"), name: command, bundleID: "test.egg")
+        ui.refresh([fixture])
+        var launches = 0
+        ui.deck.onPress = { _ in launches += 1 }
+        #if DEBUG || OLDPAD_QA
+        var debugRequests = 0
+        ui.onEggDebug = { debugRequests += 1 }
+        #endif
+        ui.field.stringValue = command
+        ui.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: ui.field))
+        precondition(ui.deck.selection?.url == fixture.url)
+        for key: UInt16 in [36, 76] {
+            let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                         windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                         isARepeat: false, keyCode: key)!
+            precondition(ui.handle(enter))
+        }
+        #if DEBUG || OLDPAD_QA
+        precondition(debugRequests == 2 && launches == 0)
+        #if !OLDPAD_QA
+        precondition(settings.eggDefaults !== defaults && settings.lockedDate != oldLock)
+        #endif
+        print("PASS developer clock shortcut")
+        #else
+        precondition(launches == 2 && settings.eggDefaults === defaults)
+        precondition(SettingsWindow.Page(rawValue: "彩蛋调试") == nil)
+        print("PASS Release treats the command as normal search and omits the clock page")
+        #endif
+        precondition(defaults.dictionary(forKey: "OldPad.festivalClock")?["date"] as? Date == oldLock)
     }
 
     private static func checkLauncherControls() {
@@ -756,7 +815,7 @@ struct PageInteractionTest {
                 precondition(panel.titleFrame.minY >= 38 && panel.cardFrame.maxY <= geo.size.height - 78)
                 precondition(deck.pageCount == 2 && deck.currentRange == 0..<35)
                 let last = deck.tile(at: 34)!
-                precondition(last.bounds.contains(last.label.frame))
+                precondition(last.bounds.contains(last.label!.frame))
                 precondition(last.frame.maxY <= deck.geo.dotY - 16)
                 precondition(deck.entry(at: 35)?.url == apps[35].url)
                 deck.clear()
@@ -765,7 +824,7 @@ struct PageInteractionTest {
                             number: 0, slot: 26, geo: geo, icons: icons, priority: true,
                             showHiddenBadge: false, reusing: [:])
             let metrics = tile.large!
-            precondition(tile.bounds.contains(tile.label.frame))
+            precondition(tile.bounds.contains(tile.label!.frame))
             for i in 0..<9 {
                 let box = metrics.frame(i)
                 precondition(metrics.plate.contains(box))
@@ -856,6 +915,18 @@ struct PageInteractionTest {
         precondition(!surface.organizer.dragging && root.tile(at: 1)?.frame == geo.tile(1))
         precondition(root.entry(at: 1)?.url == apps[4].url)
         print("Cancellation retires a pending insertion")
+
+        // An app dropped just outside the merge center inserts on the chosen side.
+        let target = geo.center(2)
+        for (source, side, destination) in [(0, -1, 1), (4, 1, 3)] {
+            let app = root.entry(at: source)!.app!
+            let edge = CGPoint(x: target.x + CGFloat(side) * geo.icon * 0.4, y: target.y)
+            lift(source)
+            send(.leftMouseDragged, edge)
+            send(.leftMouseUp, edge)
+            precondition(root.entry(at: destination)?.url == app.url)
+        }
+        print("Left and right icon edges insert the dragged app before and after the target")
     }
 
     static func checkPreviewTargets() async {
@@ -908,7 +979,7 @@ struct PageInteractionTest {
 
             if large {
                 // A brief pass over the original anchor must not snap the group back.
-                let label = root.tile(at: 0)!.label
+                let label = root.tile(at: 0)!.label!
                 let grab = label.convert(CGPoint(x: label.bounds.midX, y: label.bounds.midY), to: surface)
                 root.mouseDown(with: event(.leftMouseDown, grab))
                 move(CGPoint(x: grab.x + geo.dx, y: grab.y))
@@ -1256,7 +1327,8 @@ struct PageInteractionTest {
         precondition(launches.isEmpty)
         for i in 0..<8 {
             let member = group().members[i]
-            precondition(member.item.url == apps[i + 5].url && member.label.superview == nil)
+            precondition(member.item.url == apps[i + 5].url && member.label == nil)
+            precondition(member.accessibilityLabel() == apps[i + 5].name)
             precondition(root.tile(near: cell(i)) === member)
             root.mouseDown(with: event(.leftMouseDown, cell(i)))
             root.mouseUp(with: event(.leftMouseUp, cell(i)))
@@ -1267,7 +1339,11 @@ struct PageInteractionTest {
         action(group(), "重命名")
         precondition(surface.appMenu.editor != nil && surface.folderPanel == nil)
         surface.appMenu.finishEditing(commit: false)
-        precondition(!group().label.isHidden)
+        precondition(group().label?.isHidden == false)
+        action(group().members[0], "重命名")
+        precondition(surface.appMenu.editor?.stringValue == apps[5].name && group().label?.isHidden == true)
+        surface.appMenu.finishEditing(commit: false)
+        precondition(group().label?.isHidden == false)
         let first = root.tile(at: 0)!
         let metrics = group().large!
         let leading = CGPoint(x: metrics.frame(0).midX - metrics.stride.width * 0.525, y: metrics.frame(0).midY)
@@ -1318,7 +1394,7 @@ struct PageInteractionTest {
         release(CGPoint(x: geo.center(0).x - 66, y: geo.center(0).y))
         settle()
         precondition(root.entry(at: 0)?.url == apps[0].url && group().members.count == 8)
-        let label = group().label
+        let label = group().label!
         let title = label.convert(CGPoint(x: label.bounds.midX, y: label.bounds.midY), to: surface)
         lift(group(), at: title)
         move(geo.center(0))
@@ -1345,7 +1421,7 @@ struct PageInteractionTest {
         root.openSelected()
         precondition(launches.last == apps[6].url && surface.folderPanel == nil)
         func namePoint() -> CGPoint {
-            let label = group().label
+            let label = group().label!
             return label.convert(CGPoint(x: label.bounds.midX, y: label.bounds.midY), to: surface)
         }
         func liftName() { lift(group(), at: namePoint()) }

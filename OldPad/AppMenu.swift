@@ -121,26 +121,30 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
         menu.addItem(.separator())
         let groups = store.grid(catalog).compactMap(\.folder)
         let current = store.folderID(containing: app)
+        let visibleSource = groups.first { $0.id == current }?.id
+        let destinations = store.destinations(for: app)
+        let titleCounts = groups.reduce(into: [String: Int]()) { $0[$1.title, default: 0] += 1 }
         let specific = !searching || !multiple
         let move = NSMenu(), create = NSMenu()
         var seen = [String: Int]()
         for folder in groups {
+            let id = folder.id
             var title = folder.title
-            if groups.contains(where: { $0.id != folder.id && $0.title == folder.title }) {
+            if titleCounts[title, default: 0] > 1 {
                 title += "（\(folder.apps.prefix(2).map(\.name).joined(separator: "、"))）"
             }
             seen[title, default: 0] += 1
             if let number = seen[title], number > 1 { title += " \(number)" }
-            let enabled = store.canAdd(app, to: folder.id)
-            if specific && folder.id != current {
+            let enabled = destinations.contains(id)
+            if specific && id != current {
                 add(title, to: move, enabled: enabled) { [self] in
                     let moved: Bool
                     if app.isHidden {
-                        moved = store.placeHidden(app, to: .folder(folder.id), catalog: catalog)
-                    } else if let current, groups.contains(where: { $0.id == current }) {
-                        moved = store.moveOut(app, from: current, to: .folder(folder.id), catalog: catalog)
+                        moved = store.placeHidden(app, to: .folder(id), catalog: catalog)
+                    } else if let visibleSource {
+                        moved = store.moveOut(app, from: visibleSource, to: .folder(id), catalog: catalog)
                     } else {
-                        moved = store.add(app, to: folder.id)
+                        moved = store.add(app, to: id)
                     }
                     if moved { surface.organizer.reloadLayout() }
                     else { surface.onFailure?(CollectionStore.ResizeFailure.missing.rawValue) }
@@ -148,7 +152,7 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
             }
             if !app.isHidden {
                 add(title, to: create, enabled: enabled) { [self] in
-                    if store.createShortcut(app, in: folder.id) { surface.organizer.reloadLayout() }
+                    if store.createShortcut(app, in: id) { surface.organizer.reloadLayout() }
                     else { surface.onFailure?(CollectionStore.ResizeFailure.missing.rawValue) }
                 }
             }
@@ -230,8 +234,7 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
     // PageDeck handles hit testing for all its children. Put the single active
     // text field above it so the native field editor can receive clicks and IME.
     private func editName(of tile: Tile) {
-        guard tile.window != nil, editor == nil else { return }
-        let label = (tile.container ?? tile).label
+        guard tile.window != nil, editor == nil, let label = (tile.container ?? tile).label else { return }
         let box = label.convert(label.bounds, to: surface)
         let width = min(260, surface.bounds.width - 16)
         let x = min(surface.bounds.width - width - 8, max(8, box.midX - width / 2))
@@ -264,7 +267,7 @@ final class AppMenu: NSObject, NSTextFieldDelegate {
         editingTile = nil
         editingIcons.removeAll()
         input.delegate = nil
-        (tile?.container ?? tile)?.label.isHidden = false
+        (tile?.container ?? tile)?.label?.isHidden = false
         surface.window?.makeFirstResponder(surface.folderPanel as NSResponder? ?? surface.field)
         input.removeFromSuperview()
         guard commit, let tile, name != tile.item.name else { return }

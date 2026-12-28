@@ -65,6 +65,64 @@ struct GroupLauncherTest {
         ticks.removeFirst()()
         replies.last?(false)
         precondition(results.count == 2 && sent.count == 5 && launcher.plan([twin]).pending == 0)
+        checkValidationOrder(next: apps[1])
         print("GroupLauncherTest passed")
+    }
+
+    @MainActor private static func checkValidationOrder(next: AppEntry) {
+        let slow = AppEntry(url: URL(fileURLWithPath: "/Volumes/Test/Slow.app"), name: "Slow",
+                            bundleID: "test.slow", version: "1", isCustom: true)
+        enum Scenario: CaseIterable { case slowSuccess, invalid, running, removed, timedOut, cancelled }
+        for scenario in Scenario.allCases {
+            let launcher = GroupLauncher()
+            var ticks = [() -> Void](), checks = [() -> Void](), timeouts = [() -> Void]()
+            var validation: ((Bool) -> Void)?
+            var sent = [AppID](), activated = [Bool](), replies = [(Bool) -> Void]()
+            var results = [[AppID]]()
+            launcher.schedule = { delay, work in
+                switch delay {
+                case 0.3: ticks.append(work)
+                case 5: checks.append(work)
+                case 30: timeouts.append(work)
+                default: preconditionFailure("unexpected timer")
+                }
+            }
+            launcher.validation = { app, reply in
+                if app.isCustom { validation = reply }
+                else { reply(true) }
+            }
+            launcher.open = { app, activate, reply in
+                sent.append(app.appID)
+                activated.append(activate)
+                replies.append(reply)
+            }
+            let apps = [slow, next]
+            launcher.start(launcher.plan(apps)) { results.append($0.map(\.appID)) }
+            precondition(ticks.isEmpty && sent.isEmpty && validation != nil && checks.count == 1)
+            precondition(launcher.plan(apps).pending == 2)
+            switch scenario {
+            case .running: launcher.runningURLs = { [slow.url] }
+            case .removed: launcher.isCurrent = { $0.appID != slow.appID }
+            case .timedOut: checks[0]()
+            case .cancelled: launcher.cancelAll()
+            case .slowSuccess, .invalid: break
+            }
+            validation?(scenario != .invalid)
+            validation?(true)
+            checks[0]()
+            if scenario == .cancelled {
+                precondition(sent.isEmpty && ticks.isEmpty && results.isEmpty && launcher.plan(apps).pending == 0)
+                continue
+            }
+            let launchedSlow = scenario == .slowSuccess
+            precondition(ticks.count == 1 && sent == (launchedSlow ? [slow.appID] : []))
+            ticks.removeFirst()()
+            precondition(sent == (launchedSlow ? [slow.appID, next.appID] : [next.appID]))
+            precondition(activated == (launchedSlow ? [true, false] : [true]) && results.isEmpty)
+            for reply in replies.reversed() { reply(true) }
+            for timeout in timeouts { timeout() }
+            let failed = scenario == .invalid || scenario == .timedOut
+            precondition(results == [failed ? [slow.appID] : []])
+        }
     }
 }

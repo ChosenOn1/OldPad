@@ -2,6 +2,39 @@ import Foundation
 import CoreGraphics
 import QuartzCore
 
+/// Use the same screen-local boundary for Dock handoff and drag paging.
+struct DockRegion {
+    private let bounds: CGRect
+    let edge: CGRectEdge
+    let inset: CGFloat
+    static let hiddenSideInset: CGFloat = 12
+
+    init(frame: CGRect, visible: CGRect, orientation: String?) {
+        bounds = CGRect(origin: .zero, size: frame.size)
+        // An auto-hidden Dock still needs a narrow strip to start a system drag.
+        switch orientation {
+        case "left":
+            edge = .minXEdge
+            inset = max(Self.hiddenSideInset, visible.minX - frame.minX + 2)
+        case "right":
+            edge = .maxXEdge
+            inset = max(Self.hiddenSideInset, frame.maxX - visible.maxX + 2)
+        default:
+            edge = .maxYEdge // Surface uses a top-left origin.
+            inset = max(20, visible.minY - frame.minY + 2)
+        }
+    }
+
+    func contains(_ point: CGPoint) -> Bool {
+        guard point.x >= 0, point.y >= 0, point.x <= bounds.maxX, point.y <= bounds.maxY else { return false }
+        switch edge {
+        case .minXEdge: return point.x <= inset
+        case .maxXEdge: return point.x >= bounds.maxX - inset
+        default: return point.y >= bounds.maxY - inset
+        }
+    }
+}
+
 /// Positions are in logical screen points. Origin at the top left.
 struct GridGeometry {
     let size: CGSize
@@ -85,12 +118,22 @@ struct GridGeometry {
 
     // Keep the outer insertion gaps reachable without starting a page turn.
     // Only the margins alongside the grid participate, even on a short last page.
-    func pageDirection(at point: CGPoint) -> Int {
+    func pageDirection(at point: CGPoint, avoiding dock: DockRegion? = nil) -> Int {
         guard point.x >= 0, point.x < size.width,
-              point.y >= tile(0).minY, point.y <= tile(capacity - 1).maxY else { return 0 }
-        let margin = min(size.width * 0.10, center(0).x - dx / 2 - 12) / 2
-        if point.x < margin { return -1 }
-        if point.x >= size.width - margin { return 1 }
+              point.y >= tile(0).minY, point.y <= tile(capacity - 1).maxY,
+              dock?.contains(point) != true else { return 0 }
+        let limit = center(0).x - dx / 2 - 12
+        let margin = min(size.width * 0.10, limit) / 2
+        var left = margin, right = margin
+        // If a pinned side Dock crowds the strip, restore up to 24 pt beside
+        // it. On compact screens the outer insertion gap takes precedence.
+        if let dock, dock.inset > DockRegion.hiddenSideInset {
+            let extended = max(margin, min(limit, dock.inset + min(24, margin)))
+            if dock.edge == .minXEdge { left = extended }
+            if dock.edge == .maxXEdge { right = extended }
+        }
+        if point.x < left { return -1 }
+        if point.x >= size.width - right { return 1 }
         return 0
     }
 
@@ -109,19 +152,14 @@ struct GridGeometry {
         return max(0, min(rows - 2, row)) * columns + max(0, min(columns - 2, column))
     }
 
-    // Both the gap and the moving index are relative to the destination page.
+    // A whole folder takes the targeted slot. Both indices are page-relative.
     // Only a source already on this page makes room for itself.
-    func insertion(near point: CGPoint, count: Int, moving source: Int? = nil, takingSlot: Bool = true) -> Int {
+    func insertion(near point: CGPoint, count: Int, moving source: Int? = nil) -> Int {
         let slot = nearestSlot(to: point)
         let offset = point.x - center(slot).x
-        var gap = slot + (offset > 0 ? 1 : 0)
-        // A whole folder takes the targeted slot. An app approaching a
-        // merge target should leave its centre in place until it crosses it.
         let local = source.flatMap { (0..<min(count, capacity)).contains($0) ? $0 : nil }
-        if takingSlot, abs(offset) <= icon / 2 {
-            gap = slot + ((local ?? capacity) < slot ? 1 : 0)
-        }
-        return min(count, local == nil ? capacity - 1 : capacity, gap)
+        let after = abs(offset) <= icon / 2 ? (local ?? capacity) < slot : offset > 0
+        return min(count, local == nil ? capacity - 1 : capacity, slot + (after ? 1 : 0))
     }
 }
 

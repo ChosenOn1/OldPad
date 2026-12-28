@@ -358,6 +358,7 @@ final class FolderController: NSObject {
         previous?.removeFromSuperview()
         previous?.deck.clear()
         surface.content.isHidden = panel != nil
+        surface.refreshEggVisibility()
         CATransaction.commit()
     }
 
@@ -409,6 +410,7 @@ final class FolderController: NSObject {
         sheet.sourceFrame = folderOrigin(sheet)
         // Switch the grid immediately. Only the folder card and title animate.
         surface.content.isHidden = true
+        surface.refreshEggVisibility()
         if animateEntry && !reduceMotion {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -463,6 +465,7 @@ final class FolderController: NSObject {
         panel = nil
         outgoing = sheet
         surface.content.isHidden = false
+        surface.refreshEggVisibility()
         if let session {
             let pages = extractionPreview(renamed ? home : root.layout, for: session)
             root.displayPages(pages, at: root.page, reusing: layoutArtwork(session))
@@ -828,7 +831,9 @@ final class FolderController: NSObject {
                 preview(nil, for: session)
                 return
             }
-            updatePaging(session, direction: grid.geo.pageDirection(at: local))
+            // Only app drags can hand off to the Dock. Whole folders keep their original margins.
+            let dock = session.source.item.app == nil ? nil : (surface.window as? LauncherPanel)?.dockDrag.region
+            updatePaging(session, direction: grid.geo.pageDirection(at: local, avoiding: dock))
             guard grid.bounds.contains(local), local.y > grid.geo.search.maxY, local.y < grid.geo.dotY - 16 else {
                 clearTarget(session)
                 preview(nil, for: session)
@@ -1063,7 +1068,6 @@ final class FolderController: NSObject {
         let first = range.lowerBound
         // Only an origin on this very page frees a slot here.
         let source = session.rootIndex.flatMap { range.contains($0) ? $0 : nil }
-        let taking = session.source.item.folder != nil
         let gap: Int
         if session.source.item.isLarge, let index = session.rootIndex, root.layout.shape.largeLimit > 0 {
             // The source view can be evicted during paging. The saved slot and
@@ -1088,7 +1092,7 @@ final class FolderController: NSObject {
             }
             if let source, source - first < ordinal { ordinal += 1 }
             gap = min(ordinal, range.count)
-        } else if !taking {
+        } else if session.source.item.app != nil {
             let spill = source == nil && !fitsExtraApp(session, in: range)
             gap = min(appGap ?? range.upperBound, range.upperBound - (spill ? 1 : 0)) - first
         } else if range.contains(where: { root.layout.items[$0].isLarge }) {
@@ -1102,7 +1106,7 @@ final class FolderController: NSObject {
             let spills = source == nil && !session.source.item.isLarge && !fitsExtraApp(session, in: range)
             gap = min(proposed, range.count - (spills ? 1 : 0))
         } else {
-            gap = geo.insertion(near: point, count: range.count, moving: source.map { $0 - first }, takingSlot: taking)
+            gap = geo.insertion(near: point, count: range.count, moving: source.map { $0 - first })
         }
         if source == nil && session.source.item.isLarge && !root.layout.canAddLarge(on: root.page) {
             preview(nil, for: session)
@@ -1166,7 +1170,7 @@ final class FolderController: NSObject {
             let shifts = GridMotion.Snapshot(grid)
             let artwork = grid.visibleArtwork()
             endDrag()
-            grid.displayGrid(store.hiddenApps(in: catalog).map(GridItem.app), at: grid.page, reusing: artwork)
+            grid.display(store.hiddenApps(in: catalog), at: grid.page, reusing: artwork)
             shifts.resume(in: grid)
             land(session, on: grid.tile(at: target.number), in: grid)
             return

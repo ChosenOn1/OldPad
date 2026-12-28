@@ -18,6 +18,14 @@ private final class MemoryDefaults: UserDefaults {
     }
 }
 
+private extension AppCatalog {
+    static func scan(roots: [URL], defaults: MemoryDefaults? = nil, persistHistory: Bool = true) -> [AppEntry] {
+        let result = discover(roots: roots, sources: [], defaults: defaults)
+        if persistHistory { result.persistHistory() }
+        return result.apps
+    }
+}
+
 @main
 struct CatalogTest {
     private static let current = "OldPad.Installations.v1"

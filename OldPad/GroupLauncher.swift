@@ -42,7 +42,13 @@ final class GroupLauncher {
     #if OLDPAD_QA
     var runningURLs: () -> Set<URL> = { [] }
     var available: (AppEntry) -> Bool = { _ in true }
+    var validation: ((AppEntry, @escaping (Bool) -> Void) -> Void)?
     var open: (AppEntry, Bool, @escaping (Bool) -> Void) -> Void = { _, _, reply in reply(false) }
+
+    private func validate(_ app: AppEntry, reply: @escaping (Bool) -> Void) {
+        if let validation { validation(app, reply) }
+        else { reply(available(app)) }
+    }
     #else
     private func runningURLs() -> Set<URL> {
         Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleURL })
@@ -52,11 +58,19 @@ final class GroupLauncher {
         FileManager.default.fileExists(atPath: app.url.path)
     }
 
+    private func validate(_ app: AppEntry, reply: @escaping (Bool) -> Void) {
+        Task {
+            let valid = await Task.detached(priority: .userInitiated) {
+                if app.isCustom { return AppCatalog.isCurrentCustomApp(app) }
+                // A different bundle may have replaced the selected app at the same path.
+                guard let info = CFBundleCopyInfoDictionaryForURL(app.url as CFURL) as? [String: Any] else { return false }
+                return (info["CFBundleIdentifier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == app.bundleID
+            }.value
+            reply(valid)
+        }
+    }
+
     private func open(_ app: AppEntry, _ activate: Bool, _ reply: @escaping (Bool) -> Void) {
-        // A different bundle may have replaced the selected app at the same path.
-        guard let info = CFBundleCopyInfoDictionaryForURL(app.url as CFURL) as? [String: Any],
-              (info["CFBundleIdentifier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == app.bundleID
-        else { return reply(false) }
         let configuration = ApplicationActions.launchConfiguration()
         configuration.activates = activate
         NSWorkspace.shared.openApplication(at: app.url, configuration: configuration) { launched, error in
@@ -93,15 +107,10 @@ final class GroupLauncher {
         send(batch, at: 0)
     }
 
-    /// Space out requests, not completions. A slow app cannot delay the next one.
+    /// Wait for validation in group order. The next tick never waits for the app to finish launching.
     private func send(_ batch: Batch, at index: Int) {
         let app = batch.apps[index]
         guard reservations[app.appID] === batch else { return }
-        if index + 1 < batch.apps.count {
-            schedule(0.3) { [weak self, weak batch] in
-                if let batch { self?.send(batch, at: index + 1) }
-            }
-        }
         let finish: (Bool) -> Void = { [weak self, weak batch] success in
             // A late callback (including a timeout) cannot claim a newer request.
             guard let self, let batch, reservations[app.appID] === batch else { return }
@@ -112,25 +121,30 @@ final class GroupLauncher {
                 batch.completion(batch.apps.filter { batch.failed.contains($0.appID) })
             }
         }
-        // The panel can reopen and an icon can be hidden or removed between ticks.
-        guard isCurrent(app) else { return finish(true) }
-        let path = app.isCustom ? app.url.path : app.url.resolvingSymlinksInPath().path
-        if runningPaths().contains(path) { return finish(true) }
-        guard available(app) else { return finish(false) }
-        let activate = !batch.activated
-        batch.activated = true
-        schedule(30) { finish(false) }
-        if app.isCustom {
-            Task { [weak self, weak batch] in
-                let valid = await Task.detached { AppCatalog.isCurrentCustomApp(app) }.value
-                guard let self, let batch, reservations[app.appID] === batch else { return }
-                guard isCurrent(app) else { return finish(true) }
-                guard valid else { return finish(false) }
-                open(app, activate, finish)
+        var checked = false
+        let submit: (Bool) -> Void = { [weak self, weak batch] valid in
+            guard !checked, let self, let batch, reservations[app.appID] === batch else { return }
+            checked = true
+            defer {
+                if index + 1 < batch.apps.count {
+                    schedule(0.3) { [weak self, weak batch] in
+                        if let batch { self?.send(batch, at: index + 1) }
+                    }
+                }
             }
-            return
+            // The icon can disappear or the user can launch the app during a disk check.
+            guard isCurrent(app) else { return finish(true) }
+            let path = app.isCustom ? app.url.path : app.url.resolvingSymlinksInPath().path
+            if runningPaths().contains(path) { return finish(true) }
+            guard valid else { return finish(false) }
+            let activate = !batch.activated
+            batch.activated = true
+            schedule(30) { finish(false) }
+            open(app, activate, finish)
         }
-        open(app, activate, finish)
+        validate(app, reply: submit)
+        // Match single-app validation. A stalled disk must not block the whole group.
+        if !checked { schedule(5) { submit(false) } }
     }
 
     func cancelAll() {

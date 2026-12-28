@@ -35,6 +35,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
         case gestures = "快捷键与手势"
         case support = "反馈与支持"
         case about = "关于"
+        #if DEBUG || OLDPAD_QA
+        case eggDebug = "彩蛋调试"
+        #endif
 
         var symbol: String {
             switch self {
@@ -42,6 +45,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
             case .gestures: return "hand.pinch"
             case .support: return "bubble.left.and.bubble.right"
             case .about: return "info.circle"
+            #if DEBUG || OLDPAD_QA
+            case .eggDebug: return "calendar.badge.clock"
+            #endif
             }
         }
     }
@@ -53,13 +59,27 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
         didSet {
             guard oldValue != page else { return }
             if oldValue == .general { closeCustomSources() }
-            if oldValue == .gestures { closeGuide() }
+            if oldValue == .gestures {
+                hotKey.cancel()
+                closeGuide()
+            }
             #if canImport(Sparkle)
             if window != nil && oldValue == .about { updates.leaveAbout() }
             #endif
         }
     }
     @Published var showGuide = false
+    #if DEBUG || OLDPAD_QA
+    @Published private(set) var debugVisible = false
+    @Published private(set) var lockedDate: Date?
+    @Published var draftDate = Date()
+    var visiblePages: [Page] { Page.allCases.filter { $0 != .eggDebug || debugVisible } }
+    var selectedFestival: Festival? { Festival.active(at: draftDate) }
+    var onClockChange: (() -> Void)?
+    #else
+    var visiblePages: [Page] { Page.allCases }
+    #endif
+    let eggDefaults: UserDefaults
     @Published var hasHiddenApps = false
     @Published var scanning = false
     @Published var customSources: [CustomAppSource] = []
@@ -82,7 +102,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
     private let defaults: UserDefaults
     private var dismissedForThisRun = false
     private var followUp: Task<Void, Never>?
-    var shortcut = ""
+    let loginItem = LoginItem()
+    let hotKey: LauncherHotKey
     var readSystem = GestureDetection.read as () -> GestureDetection
     var readMonitor: () -> (enabled: Set<PinchGesture>, connected: Bool) = { ([], false) }
     var setMonitor: (PinchGesture, Bool) -> Void = { _, _ in }
@@ -100,7 +121,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        hotKey = LauncherHotKey(defaults: defaults)
+        #if DEBUG && !OLDPAD_QA
+        // Debug and Release share a bundle ID. QA already injects a per-run suite.
+        eggDefaults = UserDefaults(suiteName: "local.lightpad.launcher.debug.eggs")!
+        #else
+        eggDefaults = defaults
+        #endif
+        #if DEBUG || OLDPAD_QA
+        lockedDate = FestivalClock.locked(in: eggDefaults)
+        #endif
         super.init()
+        loginItem.canChange = { [weak self] in self?.isActive(.general) == true }
         #if canImport(Sparkle)
         updates.canInteract = { [weak self] in self?.isActive(.about) == true }
         updates.canChangeAutomatic = { [weak self] in self?.isActive(.general) == true }
@@ -265,11 +297,27 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
         linkFailed = false
     }
 
-    func show(guide: Bool, on screen: NSScreen?, stayInSpace: Bool = false) {
+    #if DEBUG || OLDPAD_QA
+    func setEggTime(_ date: Date?) {
+        guard debugVisible, isActive(.eggDebug) else { return }
+        FestivalClock.set(date, in: eggDefaults)
+        lockedDate = FestivalClock.locked(in: eggDefaults)
+        draftDate = lockedDate ?? Date()
+        onClockChange?()
+    }
+    #endif
+
+    func show(page destination: Page?, on screen: NSScreen?, stayInSpace: Bool = false) {
         refresh()
-        if guide || window == nil {
-            page = guide ? .gestures : .general
-            showGuide = guide && conflict
+        #if DEBUG || OLDPAD_QA
+        if window == nil || destination == .eggDebug {
+            debugVisible = destination == .eggDebug || lockedDate != nil
+            draftDate = lockedDate ?? Date()
+        }
+        #endif
+        if destination != nil || window == nil {
+            page = destination ?? .general
+            showGuide = destination == .gestures && conflict
             linkFailed = false
         }
         if window == nil {
@@ -289,6 +337,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
             win.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             if stayInSpace { win.collectionBehavior.insert(.canJoinAllApplications) }
             win.delegate = self
+            win.hotKey = hotKey
             let hosting = NSHostingView(rootView: SettingsContent(model: self))
             hosting.sizingOptions = []
             hosting.safeAreaRegions = []
@@ -309,9 +358,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
 
     func windowDidBecomeKey(_ notification: Notification) {
         refresh()
+        if page == .general { loginItem.refresh() }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        hotKey.cancel()
     }
 
     func windowWillClose(_ notification: Notification) {
+        hotKey.cancel()
+        (window as? PreferencesPanel)?.hotKey = nil
         closeCustomSources()
         #if canImport(Sparkle)
         if page == .about { updates.leaveAbout() }
@@ -347,9 +403,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSMenuDelegate, Observab
 }
 
 private final class PreferencesPanel: NSPanel {
+    weak var hotKey: LauncherHotKey?
     override var canBecomeMain: Bool { true }
 
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    override func sendEvent(_ event: NSEvent) {
+        if isKeyWindow, hotKey?.capture(event) == true { return }
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
@@ -357,6 +419,7 @@ private final class PreferencesPanel: NSPanel {
             performClose(nil)
             return true
         }
+        if isKeyWindow, hotKey?.capture(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 }
@@ -412,6 +475,37 @@ private struct CustomSourceButton: NSViewRepresentable {
     }
 }
 
+#if DEBUG || OLDPAD_QA
+// The macOS SwiftUI time field exposes minutes only. Use the native stepper
+// so a preview can also exercise the last second of an activity window.
+private struct EggTimeField: NSViewRepresentable {
+    @Binding var date: Date
+
+    final class Coordinator: NSObject {
+        let value: Binding<Date>
+        init(_ value: Binding<Date>) { self.value = value }
+        @MainActor @objc func changed(_ field: NSDatePicker) { value.wrappedValue = field.dateValue }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($date) }
+    func makeNSView(context: Context) -> NSDatePicker {
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .textFieldAndStepper
+        picker.datePickerElements = .hourMinuteSecond
+        picker.locale = Locale(identifier: "zh_CN")
+        picker.calendar = Calendar(identifier: .gregorian)
+        picker.dateValue = date
+        picker.target = context.coordinator
+        picker.action = #selector(Coordinator.changed(_:))
+        picker.setAccessibilityLabel("模拟时间")
+        return picker
+    }
+    func updateNSView(_ picker: NSDatePicker, context: Context) {
+        if picker.dateValue != date { picker.dateValue = date }
+    }
+}
+#endif
+
 private struct SettingsContent: View {
     @ObservedObject var model: SettingsWindow
     private let sourceIcons = IconBank()
@@ -438,6 +532,9 @@ private struct SettingsContent: View {
                     case .gestures: gestures
                     case .support: support
                     case .about: about
+                    #if DEBUG || OLDPAD_QA
+                    case .eggDebug: eggDebug
+                    #endif
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,7 +569,7 @@ private struct SettingsContent: View {
     }
 
     private var sidebarItems: some View {
-        let pages = SettingsWindow.Page.allCases
+        let pages = model.visiblePages
         let rowHeight: CGFloat = 38
         let spacing: CGFloat = 5
         let index = pages.firstIndex(of: model.page) ?? 0
@@ -520,7 +617,49 @@ private struct SettingsContent: View {
         }
     }
 
+    #if DEBUG || OLDPAD_QA
+    @ViewBuilder private var eggDebug: some View {
+        group("模拟时间") {
+            DatePicker("日期", selection: $model.draftDate, displayedComponents: .date)
+                .datePickerStyle(.field).frame(minHeight: 42)
+            Divider()
+            LabeledContent("时间") { EggTimeField(date: $model.draftDate).fixedSize() }
+                .frame(minHeight: 42)
+            Divider()
+            LabeledContent("命中节日", value: model.selectedFestival?.title(at: model.draftDate) ?? "无")
+                .frame(minHeight: 42)
+        }
+        .environment(\.calendar, Calendar(identifier: .gregorian))
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+        group {
+            HStack {
+                if let date = model.lockedDate {
+                    Label("已锁定", systemImage: "lock.fill").foregroundStyle(Color.accentColor)
+                    Spacer()
+                    Text(date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)
+                        .hour().minute().second().locale(Locale(identifier: "zh_CN"))))
+                        .monospacedDigit()
+                } else {
+                    Label("使用正常时间", systemImage: "clock")
+                }
+            }.frame(minHeight: 44)
+            Divider()
+            HStack {
+                Button("清除") { model.setEggTime(nil) }
+                    .disabled(model.lockedDate == nil)
+                Spacer()
+                Button("锁定时间") { model.setEggTime(model.draftDate) }
+                    .buttonStyle(.borderedProminent)
+            }.padding(.vertical, 10)
+        }
+        hint("下次打开启动台时生效。锁定只影响彩蛋，重启后仍有效。重新锁定会重置调试次数，清除后恢复正常时间。")
+    }
+    #endif
+
     @ViewBuilder private var general: some View {
+        group("启动") {
+            LoginItemRow(model: model.loginItem)
+        }
         group("图标显示") {
             ForEach(LauncherIcon.allCases, id: \.self) { icon in
                 if icon == .menuBar { Divider() }
@@ -613,13 +752,7 @@ private struct SettingsContent: View {
 
     @ViewBuilder private var gestures: some View {
         group("快捷键") {
-            HStack {
-                Text("打开或收起启动台")
-                Spacer()
-                Text(model.shortcut.isEmpty ? "快捷键已被占用" : model.shortcut)
-                    .padding(.vertical, 4).padding(.horizontal, 10)
-                    .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
-            }.frame(minHeight: 44)
+            LauncherHotKeyRow(model: model.hotKey)
         }
         group("触控板") {
             ForEach(PinchGesture.allCases, id: \.self) { gesture in
@@ -650,7 +783,7 @@ private struct SettingsContent: View {
                 }.frame(minHeight: 44)
                 if model.showGuide {
                     Divider()
-                    GestureGuide(detection: model.detection, openSettings: model.openTrackpad)
+                    GestureGuide(spreadEnabled: model.detection.spread == true, openSettings: model.openTrackpad)
                         .padding(.vertical, 14)
                     if model.linkFailed {
                         hint("无法打开系统设置，请手动前往「触控板」→「更多手势」。")

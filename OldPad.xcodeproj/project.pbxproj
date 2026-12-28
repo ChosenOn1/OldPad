@@ -13,6 +13,15 @@
 		BB0000000000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000001 /* App.swift */; };
 		BB00000000000000000000F0 /* LayoutStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000F0 /* LayoutStorage.swift */; };
 		BB0000000000000000000015 /* LaunchPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000015 /* LaunchPolicy.swift */; };
+		BB0000000000000000000056 /* LoginItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000056 /* LoginItem.swift */; };
+		BB0000000000000000000057 /* LauncherHotKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000057 /* LauncherHotKey.swift */; };
+		BB0000000000000000000046 /* EventTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000046 /* EventTime.swift */; };
+		BB0000000000000000000047 /* EggSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000047 /* EggSchedule.swift */; };
+		BB0000000000000000000048 /* IconEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000048 /* IconEffects.swift */; };
+		BB0000000000000000000049 /* PanelEggs.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000049 /* PanelEggs.swift */; };
+		BB0000000000000000000051 /* Festival.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051 /* Festival.swift */; };
+		BB0000000000000000000052 /* FestivalArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052 /* FestivalArt.swift */; };
+		BB0000000000000000000053 /* FestivalSky.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053 /* FestivalSky.swift */; };
 		BB0000000000000000000040 /* GroupLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000040 /* GroupLauncher.swift */; };
 		BB0000000000000000000016 /* GestureBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000016 /* GestureBanner.swift */; };
 		BB0000000000000000000017 /* GestureDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000017 /* GestureDetection.swift */; };
@@ -40,6 +49,8 @@
 		BB0000000000000000000008 /* OldPad.icns in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000008 /* OldPad.icns */; };
 		BB000000000000000000001A /* Assets.car in Resources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000001A /* Assets.car */; };
 		BB000000000000000000001B /* OldPadDark.png in Resources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000001B /* OldPadDark.png */; };
+		BB0000000000000000000054 /* FestivalAtlas.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054 /* FestivalAtlas.png */; };
+		BB0000000000000000000055 /* FestivalBoat.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000055 /* FestivalBoat.png */; };
 		BB0000000000000000000044 /* Sparkle-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000044 /* Sparkle-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
@@ -48,6 +59,15 @@
 		AA0000000000000000000043 /* UpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateView.swift; sourceTree = "<group>"; };
 		AA00000000000000000000F0 /* LayoutStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutStorage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000015 /* LaunchPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchPolicy.swift; sourceTree = "<group>"; };
+		AA0000000000000000000056 /* LoginItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItem.swift; sourceTree = "<group>"; };
+		AA0000000000000000000057 /* LauncherHotKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherHotKey.swift; sourceTree = "<group>"; };
+		AA0000000000000000000046 /* EventTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventTime.swift; sourceTree = "<group>"; };
+		AA0000000000000000000047 /* EggSchedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EggSchedule.swift; sourceTree = "<group>"; };
+		AA0000000000000000000048 /* IconEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconEffects.swift; sourceTree = "<group>"; };
+		AA0000000000000000000049 /* PanelEggs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelEggs.swift; sourceTree = "<group>"; };
+		AA0000000000000000000051 /* Festival.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Festival.swift; sourceTree = "<group>"; };
+		AA0000000000000000000052 /* FestivalArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FestivalArt.swift; sourceTree = "<group>"; };
+		AA0000000000000000000053 /* FestivalSky.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FestivalSky.swift; sourceTree = "<group>"; };
 		AA0000000000000000000040 /* GroupLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupLauncher.swift; sourceTree = "<group>"; };
 		AA0000000000000000000016 /* GestureBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureBanner.swift; sourceTree = "<group>"; };
 		AA0000000000000000000017 /* GestureDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureDetection.swift; sourceTree = "<group>"; };
@@ -76,6 +96,8 @@
 		AA0000000000000000000008 /* OldPad.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = OldPad.icns; sourceTree = "<group>"; };
 		AA000000000000000000001A /* Assets.car */ = {isa = PBXFileReference; explicitFileType = file; path = Assets.car; sourceTree = "<group>"; };
 		AA000000000000000000001B /* OldPadDark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = OldPadDark.png; path = OldPad.icon/Assets/OldPadDark.png; sourceTree = "<group>"; };
+		AA0000000000000000000054 /* FestivalAtlas.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = FestivalAtlas.png; sourceTree = "<group>"; };
+		AA0000000000000000000055 /* FestivalBoat.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = FestivalBoat.png; sourceTree = "<group>"; };
 		AA000000000000000000001C /* OldPad.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = OldPad.icon; sourceTree = "<group>"; };
 		AA0000000000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000000000000000000044 /* Sparkle-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Sparkle-LICENSE.txt"; sourceTree = "<group>"; };
@@ -109,6 +131,15 @@
 				AA0000000000000000000001 /* App.swift */,
 				AA00000000000000000000F0 /* LayoutStorage.swift */,
 				AA0000000000000000000015 /* LaunchPolicy.swift */,
+				AA0000000000000000000056 /* LoginItem.swift */,
+				AA0000000000000000000057 /* LauncherHotKey.swift */,
+				AA0000000000000000000046 /* EventTime.swift */,
+				AA0000000000000000000047 /* EggSchedule.swift */,
+				AA0000000000000000000048 /* IconEffects.swift */,
+				AA0000000000000000000049 /* PanelEggs.swift */,
+				AA0000000000000000000051 /* Festival.swift */,
+				AA0000000000000000000052 /* FestivalArt.swift */,
+				AA0000000000000000000053 /* FestivalSky.swift */,
 				AA0000000000000000000040 /* GroupLauncher.swift */,
 				AA0000000000000000000016 /* GestureBanner.swift */,
 				AA0000000000000000000017 /* GestureDetection.swift */,
@@ -148,6 +179,8 @@
 				AA000000000000000000001C /* OldPad.icon */,
 				AA000000000000000000001A /* Assets.car */,
 				AA000000000000000000001B /* OldPadDark.png */,
+				AA0000000000000000000054 /* FestivalAtlas.png */,
+				AA0000000000000000000055 /* FestivalBoat.png */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -224,6 +257,8 @@
 				BB0000000000000000000044 /* Sparkle-LICENSE.txt in Resources */,
 				BB000000000000000000001A /* Assets.car in Resources */,
 				BB000000000000000000001B /* OldPadDark.png in Resources */,
+				BB0000000000000000000054 /* FestivalAtlas.png in Resources */,
+				BB0000000000000000000055 /* FestivalBoat.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -237,6 +272,15 @@
 				BB0000000000000000000001 /* App.swift in Sources */,
 				BB00000000000000000000F0 /* LayoutStorage.swift in Sources */,
 				BB0000000000000000000015 /* LaunchPolicy.swift in Sources */,
+				BB0000000000000000000056 /* LoginItem.swift in Sources */,
+				BB0000000000000000000057 /* LauncherHotKey.swift in Sources */,
+				BB0000000000000000000046 /* EventTime.swift in Sources */,
+				BB0000000000000000000047 /* EggSchedule.swift in Sources */,
+				BB0000000000000000000048 /* IconEffects.swift in Sources */,
+				BB0000000000000000000049 /* PanelEggs.swift in Sources */,
+				BB0000000000000000000051 /* Festival.swift in Sources */,
+				BB0000000000000000000052 /* FestivalArt.swift in Sources */,
+				BB0000000000000000000053 /* FestivalSky.swift in Sources */,
 				BB0000000000000000000040 /* GroupLauncher.swift in Sources */,
 				BB0000000000000000000016 /* GestureBanner.swift in Sources */,
 				BB0000000000000000000017 /* GestureDetection.swift in Sources */,

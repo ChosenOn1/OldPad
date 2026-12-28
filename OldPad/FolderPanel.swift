@@ -37,7 +37,6 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
     }
     var sourceFrame: CGRect?
     private var closing = false
-    var editing: Bool { titleField.currentEditor() != nil }
     var onClose: (() -> Void)?
     var onRename: ((String) -> Void)?
 
@@ -116,7 +115,7 @@ final class FolderPanel: TopView, NSTextFieldDelegate {
             if showsHiddenApps { onClose?() }
             else { finishEditing(commit: true) }
         }
-        deck.displayGrid(apps.map(GridItem.app), at: page, reusing: artwork)
+        deck.display(apps, at: page, reusing: artwork)
     }
 
     required init?(coder: NSCoder) { fatalError() }

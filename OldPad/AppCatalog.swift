@@ -239,17 +239,6 @@ enum AppCatalog {
         URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)
     ]
 
-    static func scan(defaults: UserDefaults? = nil, persistHistory: Bool = true) -> [AppEntry] {
-        scan(roots: roots, additional: supplemental, defaults: defaults, persistHistory: persistHistory)
-    }
-
-    static func scan(roots: [URL], additional: [URL] = [], defaults: UserDefaults? = nil,
-                     persistHistory: Bool = true) -> [AppEntry] {
-        let result = discover(roots: roots, additional: additional, sources: [], defaults: defaults)
-        if persistHistory { result.persistHistory() }
-        return result.apps
-    }
-
     struct ScanResult {
         let apps: [AppEntry]
         let issues: [String: String]

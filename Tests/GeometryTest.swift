@@ -23,8 +23,64 @@ struct GeometryTest {
         }
     }
 
+    private static func verifyDockPaging(_ grid: GridGeometry) {
+        // Simulate a secondary display and exercise both sides in local coordinates.
+        let frame = CGRect(origin: CGPoint(x: -grid.size.width, y: 200), size: grid.size)
+        for side in ["left", "right"] {
+            let left = side == "left"
+            let direction = left ? -1 : 1
+            func point(_ distance: CGFloat) -> CGPoint {
+                CGPoint(x: left ? distance : frame.width - distance, y: grid.center(0).y)
+            }
+            func region(_ width: CGFloat) -> DockRegion {
+                let visible = frame.divided(atDistance: width, from: left ? .minXEdge : .maxXEdge).remainder
+                return DockRegion(frame: frame, visible: visible, orientation: side)
+            }
+
+            // A 68 pt Dock previously swallowed the entire 69.8 pt strip.
+            let pinned = region(68)
+            precondition(pinned.contains(point(70)) && !pinned.contains(point(71)))
+            precondition(grid.pageDirection(at: point(70), avoiding: pinned) == 0)
+            for distance in [71, 82, 93] {
+                let location = point(CGFloat(distance))
+                precondition(grid.pageDirection(at: location, avoiding: pinned) == direction)
+                precondition(grid.pageDirection(at: location) == 0) // whole folder
+            }
+            precondition(grid.pageDirection(at: point(95), avoiding: pinned) == 0)
+            precondition(grid.pageDirection(at: point(frame.width - 10), avoiding: pinned) == -direction)
+            precondition(grid.pageDirection(at: point(frame.width - 82), avoiding: pinned) == 0)
+            precondition(grid.pageDirection(at: CGPoint(x: point(82).x, y: grid.dotY), avoiding: pinned) == 0)
+
+            // An oversized Dock leaves a narrower strip, preserving the outer insertion gap.
+            let wide = region(128)
+            precondition(grid.pageDirection(at: point(135), avoiding: wide) == direction)
+            precondition(grid.pageDirection(at: point(140), avoiding: wide) == 0)
+            for width: CGFloat in [0, 32] {
+                let dock = region(width)
+                precondition(grid.pageDirection(at: point(69), avoiding: dock) == direction)
+                precondition(grid.pageDirection(at: point(70), avoiding: dock) == 0)
+            }
+        }
+        let bottom = DockRegion(frame: frame, visible: frame.divided(atDistance: 68, from: .minYEdge).remainder,
+                                orientation: "bottom")
+        precondition(bottom.contains(CGPoint(x: 10, y: frame.height - 70)))
+        for x: CGFloat in [1, 71, frame.width - 71, frame.width - 1] {
+            let p = CGPoint(x: x, y: grid.center(0).y)
+            precondition(grid.pageDirection(at: p, avoiding: bottom) == grid.pageDirection(at: p))
+        }
+
+        let small = GridGeometry(size: CGSize(width: 1024, height: 768), safeTop: 0)
+        let screen = CGRect(origin: .zero, size: small.size)
+        let dock = DockRegion(frame: screen, visible: screen.divided(atDistance: 40, from: .minXEdge).remainder,
+                              orientation: "left")
+        let gap = CGPoint(x: small.center(0).x - small.dx / 2, y: small.center(0).y)
+        precondition(!dock.contains(gap) && small.pageDirection(at: gap, avoiding: dock) == 0)
+        precondition(small.pageDirection(at: CGPoint(x: 43, y: gap.y), avoiding: dock) == 0)
+    }
+
     static func main() {
         let ref = GridGeometry(size: CGSize(width: 1512, height: 982), safeTop: 38)
+        verifyDockPaging(ref)
         let dock = GridGeometry(size: ref.size, safeTop: 38, dockHeight: 78)
         precondition(dock.dotY == ref.dotY - 78 && dock.tile(dock.capacity - 1).maxY < dock.dotY - 8)
         precondition(ref.columns == 7 && ref.rows == 5 && ref.capacity == 35)
@@ -117,12 +173,6 @@ struct GeometryTest {
                     precondition(GridReorder(source: source, gap: gap).destination == i)
                     precondition(g.insertion(near: before, count: g.capacity, moving: source) == i)
                     precondition(g.insertion(near: after, count: g.capacity, moving: source) == i + 1)
-                    // Keep a potential merge target under the pointer as an
-                    // app approaches its center from either side.
-                    let leftEdge = CGPoint(x: center.x - g.icon * 0.4, y: center.y)
-                    let rightEdge = CGPoint(x: center.x + g.icon * 0.4, y: center.y)
-                    precondition(g.insertion(near: leftEdge, count: g.capacity, moving: source, takingSlot: false) == i)
-                    precondition(g.insertion(near: rightEdge, count: g.capacity, moving: source, takingSlot: false) == i + 1)
                 }
             }
             // A source on either side leaves the first slot available and

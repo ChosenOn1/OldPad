@@ -204,6 +204,10 @@ final class CollectionStore {
         var large: Bool?
         var isLarge: Bool { large == true }
         var hasRoom: Bool { !isLarge || members.count < AppFolder.largeLimit }
+
+        func canAdd(_ app: AppID) -> Bool {
+            hasRoom && !members.contains { $0.appID == app }
+        }
     }
 
     private struct Layout: Encodable {
@@ -463,14 +467,18 @@ final class CollectionStore {
     }
 
     func canAdd(_ app: AppEntry, to id: UUID) -> Bool {
-        guard let target = records.first(where: { $0.id == id }) else { return false }
-        return target.hasRoom && !target.members.contains { $0.appID == app.appID }
+        records.first { $0.id == id }?.canAdd(app.appID) == true
+    }
+
+    // The menu needs all destinations at once. Offline members still occupy slots.
+    func destinations(for app: AppEntry) -> Set<UUID> {
+        Set(records.compactMap { $0.canAdd(app.appID) ? $0.id : nil })
     }
 
     @discardableResult
     func createShortcut(_ app: AppEntry, in id: UUID) -> Bool {
-        guard containsIcon(app), isVisible(app.iconID), canAdd(app, to: id),
-              let i = records.firstIndex(where: { $0.id == id }),
+        guard containsIcon(app), isVisible(app.iconID),
+              let i = records.firstIndex(where: { $0.id == id }), records[i].canAdd(app.appID),
               records[i].members.filter(isVisible).count >= 2 else { return false }
         let icon = IconID(app.appID, token: UUID())
         if pageSizes == nil { order = orderedKeys(lastCatalog) }
@@ -583,8 +591,8 @@ final class CollectionStore {
                 records[i].members.append(key)
             } else if origin != nil || append {
                 // Resolve the last visible page now, even after more installs.
-                var placement = orderedKeys(lastCatalog)
-                let root = slots(lastCatalog).filter { $0.key != key }
+                var (placement, root) = resolveGrid(lastCatalog)
+                root.removeAll { $0.key == key }
                 _ = insert(key, at: root.count, page: nil, in: root, placement: &placement)
                 order = placement
             }
@@ -607,7 +615,7 @@ final class CollectionStore {
     // A scan can be incomplete during an install. Never rewrite saved membership
     // on a scan. Resolve names, URLs and icons against the current catalog.
     func grid(_ catalog: [AppEntry]) -> [GridItem] {
-        return slots(catalog).map(\.item)
+        resolveGrid(catalog).slots.map(\.item)
     }
 
     private struct Segment {
@@ -653,21 +661,20 @@ final class CollectionStore {
     }
 
     func pages(_ catalog: [AppEntry], capacity: Int, columns: Int? = nil) -> GridPages {
-        let root = slots(catalog)
+        let (keys, visible) = resolveGrid(catalog)
         guard !catalog.isEmpty else { return GridPages([], capacity: capacity) }
         pageShape = PageShape(capacity: capacity, columns: columns ?? capacity)
-        let keys = orderedKeys(catalog)
         let added = keys.count - order.count
         let migrate = pageSizes == nil
-        var visible = root
         if migrate {
             order = keys
             pageSizes = [keys.count]
         } else if added > 0 {
-            if let last = segments(root).last {
+            if let last = segments(visible).last {
+                // Moving the new keys ahead of trailing invisible pages
+                // preserves the visible order we already resolved.
                 order.insert(contentsOf: keys.suffix(added), at: last.raw.upperBound)
                 pageSizes?[last.page] += added
-                visible = slots(catalog)
             } else {
                 order = keys
                 pageSizes?.append(added)
@@ -686,8 +693,9 @@ final class CollectionStore {
     }
 
     private typealias Slot = (key: IconID, item: GridItem)
+    private typealias ResolvedGrid = (keys: [IconID], slots: [Slot])
 
-    private func slots(_ catalog: [AppEntry]) -> [Slot] {
+    private func resolveGrid(_ catalog: [AppEntry]) -> ResolvedGrid {
         lastCatalog = catalog
         available = Set(catalog.map(\.appID))
         let keys = orderedKeys(catalog)
@@ -705,11 +713,12 @@ final class CollectionStore {
             folders[anchor] = AppFolder(id: group.id, title: group.title, apps: members, isLarge: group.isLarge)
             grouped.formUnion(group.members)
         }
-        return keys.compactMap { key in
+        let slots: [Slot] = keys.compactMap { key in
             if let folder = folders[key] { return (key, .folder(folder)) }
             guard !grouped.contains(key), let app = resolve(key) else { return nil }
             return (key, .app(app))
         }
+        return (keys, slots)
     }
 
     private func isVisible(_ key: IconID) -> Bool {
@@ -755,7 +764,7 @@ final class CollectionStore {
     func add(_ app: AppEntry, to id: UUID, at index: Int? = nil) -> Bool {
         let key = app.iconID
         guard containsIcon(app), isStandalone(key), let group = records.first(where: { $0.id == id }),
-              group.hasRoom, !group.members.contains(where: { $0.appID == app.appID }) else { return false }
+              group.canAdd(app.appID) else { return false }
         let positions = group.members.indices.filter { isVisible(group.members[$0]) }
         let gap = index ?? positions.count
         guard (0...positions.count).contains(gap) else { return false }
@@ -776,7 +785,7 @@ final class CollectionStore {
     // Preflight against this page only. A failed conversion must not alter
     // membership, placement or the next page, even transiently.
     func resize(_ id: UUID, large: Bool) -> ResizeFailure? {
-        let root = slots(lastCatalog)
+        let root = resolveGrid(lastCatalog).slots
         guard let i = records.firstIndex(where: { $0.id == id }),
               let index = root.firstIndex(where: { $0.item.folder?.id == id }) else { return .missing }
         guard records[i].isLarge != large else { return nil }
@@ -805,10 +814,13 @@ final class CollectionStore {
     func remove(_ app: AppEntry, from id: UUID) {
         // The context menu has no explicit drop target, so place the app
         // immediately after the visible group and leave the survivor in situ.
-        if isVisible(app.iconID), let index = slots(lastCatalog).firstIndex(where: { $0.item.folder?.id == id }) {
-            let page = segments(slots(lastCatalog)).firstIndex { $0.visible.contains(index) }
-            moveOut(app, from: id, to: .position(index + 1), catalog: lastCatalog, page: page)
-            return
+        if isVisible(app.iconID) {
+            let grid = resolveGrid(lastCatalog)
+            if let index = grid.slots.firstIndex(where: { $0.item.folder?.id == id }) {
+                let page = segments(grid.slots).firstIndex { $0.visible.contains(index) }
+                _ = place(app, from: id, to: .position(index + 1), grid: grid, page: page)
+                return
+            }
         }
         if detach(app.iconID, from: id) { save() }
     }
@@ -875,7 +887,8 @@ final class CollectionStore {
     }
 
     private func moveRoot(to gap: Int, catalog: [AppEntry], page: Int?, matching: (GridItem) -> Bool) -> Bool {
-        let root = slots(catalog)
+        let grid = resolveGrid(catalog)
+        let root = grid.slots
         guard let index = root.firstIndex(where: { matching($0.item) }) else { return false }
         if root[index].item.isLarge, let shape = pageShape {
             let existing = segments(root)
@@ -890,7 +903,7 @@ final class CollectionStore {
             guard let page, page != segments(root).firstIndex(where: { $0.visible.contains(index) }) else { return false }
         }
         let key = root[index].key
-        var placement = orderedKeys(catalog)
+        var placement = grid.keys
         guard insert(key, at: gap, page: page, in: root, placement: &placement) else { return false }
         // If the old anchor was missing, keep the visible tile's new position
         // when the original app returns on a later scan.
@@ -905,25 +918,24 @@ final class CollectionStore {
     // Stage both ends of the move so a stale target cannot eject a member.
     @discardableResult
     func moveOut(_ app: AppEntry, from id: UUID, to target: ExtractionTarget, catalog: [AppEntry], page: Int? = nil) -> Bool {
-        place(app, from: id, to: target, catalog: catalog, page: page)
+        place(app, from: id, to: target, grid: resolveGrid(catalog), page: page)
     }
 
     // Hidden results have no source tile. Only reveal one if the drop
     // succeeds, including a transfer out of its previous group.
     @discardableResult
     func placeHidden(_ app: AppEntry, to target: ExtractionTarget, catalog: [AppEntry], page: Int? = nil) -> Bool {
-        place(app, from: nil, to: target, catalog: catalog, page: page)
+        place(app, from: nil, to: target, grid: resolveGrid(catalog), page: page)
     }
 
-    private func place(_ app: AppEntry, from id: UUID?, to target: ExtractionTarget, catalog: [AppEntry], page: Int? = nil) -> Bool {
+    private func place(_ app: AppEntry, from id: UUID?, to target: ExtractionTarget, grid: ResolvedGrid, page: Int?) -> Bool {
         let key = app.iconID
-        var root = slots(catalog)
+        var (placement, root) = grid
         let draft = CollectionStore(defaults: nil)
         draft.records = records
         draft.order = order
         draft.available = available
         draft.hidden = hidden
-        var placement = orderedKeys(catalog)
         var saveOrder = false
         if let id {
             guard let index = root.firstIndex(where: { $0.item.folder?.id == id }),
@@ -1024,7 +1036,7 @@ final class CollectionStore {
     }
 
     private func save() {
-        if pageShape != nil { balance(slots(lastCatalog)) }
+        if pageShape != nil { balance(resolveGrid(lastCatalog).slots) }
         persist()
     }
 

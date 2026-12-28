@@ -105,6 +105,10 @@ struct ShortcutsTest {
         let filled = removal.combine(apps[3], with: apps[2])!
         precondition(removal.resize(filled, large: true) == nil)
         for i in 4...10 { precondition(removal.add(apps[i], to: filled)) }
+        _ = removal.grid(apps.filter { $0.appID != apps[10].appID })
+        precondition(removal.destinations(for: a).isEmpty) // already in rootGroup and filled reserves the offline slot
+        precondition(removal.destinations(for: apps[12]) == [rootGroup])
+        _ = removal.grid(apps)
         let snapshot = clean.values
         precondition(!removal.createShortcut(a, in: filled) && clean.values == snapshot)
         let pair = removal.combine(apps[13], with: apps[12])!

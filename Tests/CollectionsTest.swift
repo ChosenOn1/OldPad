@@ -387,6 +387,12 @@ struct CollectionsTest {
         precondition(pagedPrefs.values == savedPages)
         let newer = app("G", "test.g")
         let plus = [newer] + catalog
+        // A new app goes on the last visible page even when the following
+        // page is temporarily offline. Its preview must match the saved order.
+        let offline = CollectionStore(defaults: nil)
+        _ = offline.pages(catalog, capacity: 3)
+        precondition(names(offline.pages([a, b, newer], capacity: 3)) == [["卫星", "B", "G"]])
+        precondition(names(offline.pages(plus, capacity: 3)) == [["卫星", "B", "C"], ["G", "D", "E"], ["F"]])
         precondition(pages(plus) == [["D"], ["卫星", "C"], ["E"], ["F"], ["B", "G"]])
         let reopened = CollectionStore(defaults: pagedPrefs)
         precondition(names(reopened.pages(plus, capacity: 3)) == pages(plus))

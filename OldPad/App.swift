@@ -7,17 +7,30 @@ import QuartzCore
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let icons = IconBank()
     let groupLauncher = GroupLauncher()
+    #if OLDPAD_QA
+    private let eventTime = EventTime(periods: [])
+    let settings = SettingsWindow(defaults: UserDefaults(suiteName: "OldPad.QA.settings." + UUID().uuidString)!)
+    #else
+    private let eventTime = EventTime(periods: [Festival.periods])
+    let settings = SettingsWindow()
+    #endif
+    private var checkedOpening = false
     private var noticeGeneration = 0
     private var collections = CollectionStore(defaults: nil)
     private var blockWindow: LaunchBlockWindow?
     private var ready = false
-    let settings = SettingsWindow()
     private let monitor = PinchMonitor()
     private let transition = Motion()
     private let scanQueue = DispatchQueue(label: "local.oldpad.scan", qos: .userInitiated)
+    // A stronger request subsumes any weaker requests waiting for the same scan.
+    private enum ScanRequest: Int { case automatic, reload, invalidate }
     private var scanInFlight = false
-    private var needsRescan = false
-    private var invalidatedScan = false
+    private var pendingScan: ScanRequest?
+    #if OLDPAD_QA
+    var eggPreview: EggPreview?
+    private(set) var completedScans = 0
+    func simulateScanEvent() { scan() }
+    #endif
     private var refreshTask: DispatchWorkItem?
     private var sourceMonitor: AppSourceMonitor?
     private var sources = AppSources(defaults: nil)
@@ -29,9 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private lazy var fallback = Wallpaper.dusk()
     private(set) var status: NSStatusItem?
     private var legacyDockAppearance: NSKeyValueObservation?
-    private var hotkey: EventHotKeyRef?
     private var listener: EventHandlerRef?
-    private(set) var shortcut = ""
+    var shortcut: String { settings.hotKey.active?.label ?? "" }
+    private var statusTip: String { "OldPad  \(shortcut)    右键显示菜单" }
     var gestureReady: Bool { monitor.isConnected }
     private(set) var panel: LauncherPanel?
     private(set) var surface: Surface?
@@ -47,6 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var page = 0
 
     static func main() {
+        #if OLDPAD_QA
+        _ = WindowTestMode.selected
+        #endif
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -90,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         registerShortcut()
         configureSettings()
+        #if DEBUG || OLDPAD_QA
+        settings.onClockChange = { [weak self] in self?.eventTime.cancel() }
+        #endif
         #if canImport(Sparkle) && !OLDPAD_QA
         settings.updates.onInstallerLaunch = { [weak self] in
             guard let self, panel != nil else { return }
@@ -239,12 +258,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings.updates.applicationWillTerminate()
         #endif
         groupLauncher.cancelAll()
+        eventTime.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         finderTrash = nil
         settings.window?.close()
         dismiss()
         monitor.stop()
-        if let hotkey { UnregisterEventHotKey(hotkey) }
+        settings.hotKey.stop()
         if let listener { RemoveEventHandler(listener) }
         sourceMonitor = nil
         refreshTask?.cancel()
@@ -257,19 +277,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var hotID = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                     nil, MemoryLayout<EventHotKeyID>.size, nil, &hotID) == noErr,
-                  hotID.signature == 0x4F506164, hotID.id == 1 else { return OSStatus(eventNotHandledErr) }
-            DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.toggle() }
+                  hotID.signature == LauncherHotKey.signature else { return OSStatus(eventNotHandledErr) }
+            let id = hotID.id
+            DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.handleHotKey(id) }
             return noErr
         }, 1, &kind, nil, &listener)
-        guard result == noErr else { return }
-        let id = EventHotKeyID(signature: 0x4F506164, id: 1)
-        for (mask, label) in [(optionKey, "⌥ 空格"), (controlKey | optionKey, "⌃⌥ 空格")] {
-            if RegisterEventHotKey(UInt32(kVK_Space), UInt32(mask), id, GetApplicationEventTarget(),
-                                   0, &hotkey) == noErr {
-                shortcut = label
-                break
-            }
+        settings.hotKey.didChange = { [weak self] in
+            guard let self else { return }
+            status?.button?.toolTip = statusTip
         }
+        settings.hotKey.start(handlerAvailable: result == noErr)
+    }
+
+    func handleHotKey(_ id: UInt32) {
+        guard settings.hotKey.active?.id == id else { return }
+        // The current combination goes through Carbon instead of the field recorder.
+        if settings.hotKey.recording { settings.hotKey.cancel() }
+        else { toggle() }
     }
 
     private func setDockIcon(visible: Bool) -> Bool {
@@ -316,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "OldPad")
         image?.isTemplate = true
         button.image = image
-        button.toolTip = "OldPad  \(shortcut)    右键显示菜单"
+        button.toolTip = statusTip
         button.target = self
         button.action = #selector(statusClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -351,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             openSettingsAfterMenu = false
             if panel === originalPanel, settings.window === originalSettings,
                window.isVisible, window.isOnActiveSpace, panel?.isOnActiveSpace != false {
-                presentSettings(guide: false)
+                presentSettings()
             }
         }
         if let launcher, launcher === panel, launcher.opensWithoutActivation, !launcher.isKeyWindow {
@@ -359,15 +383,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private var canOpenManagementMenu: Bool {
+        !settings.isChoosingCustomSource && finderTrash == nil && !inGesture && (surface == nil || presenting)
+    }
+
     private var canShowSettings: Bool {
-        !settings.isChoosingCustomSource && finderTrash == nil && !inGesture && (surface == nil || presenting) &&
-            surface?.confirmation == nil && surface?.folderPanel == nil &&
-            surface?.appMenu.editor == nil && surface?.organizer.dragging != true &&
-            (surface?.field.currentEditor() as? NSTextView)?.hasMarkedText() != true
+        canOpenManagementMenu && surface?.canOpenSettings != false
     }
 
     private func configureSettings() {
-        settings.shortcut = shortcut
         settings.applyIcon = { [weak self] icon, visible in
             guard let self else { return false }
             switch icon {
@@ -403,11 +427,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard item.menu === trackingMenu else { return }
             openSettingsAfterMenu = true
         } else {
-            presentSettings(guide: false)
+            presentSettings()
         }
     }
 
-    private func presentSettings(guide: Bool) {
+    private func presentSettings(page: SettingsWindow.Page? = nil) {
         guard canShowSettings else { return }
         let screen = panel?.screen ?? targetScreen()
         let stayInSpace = panel?.opensWithoutActivation == true
@@ -416,14 +440,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if panel != nil { dismiss(hideApp: false) }
         settings.hasHiddenApps = canManageHiddenApps
         settings.scanning = scanInFlight
-        settings.show(guide: guide, on: screen, stayInSpace: stayInSpace)
+        settings.show(page: page, on: screen, stayInSpace: stayInSpace)
     }
 
     private var canManageHiddenApps: Bool {
-        guard !settings.isChoosingCustomSource, finderTrash == nil, !inGesture, surface == nil || presenting,
-              surface?.confirmation == nil, surface?.folderPanel == nil,
-              surface?.appMenu.editor == nil, surface?.organizer.dragging != true else { return false }
-        return collections.hasHiddenApps(in: surface?.catalog ?? catalog ?? [])
+        canOpenManagementMenu && surface?.canManageApps != false &&
+            collections.hasHiddenApps(in: surface?.catalog ?? catalog ?? [])
     }
 
     func makeMenu() -> NSMenu {
@@ -480,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if collections.confirmRecovery() {
                 reportNotice("已保存当前布局，原始记录已保留。", kind: .success)
-                scan(force: true)
+                scan(.reload)
             }
         }
     }
@@ -505,8 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func manualScan() {
-        icons.stop(clear: true)
-        scan(force: true)
+        scan(.reload)
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
@@ -520,8 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings.customIssues = settings.customIssues.filter { key, _ in sources.items.contains { $0.id == key } }
         // The user can reopen the launcher before the replacement scan finishes.
         catalog?.removeAll { !sources.includes($0) }
-        invalidatedScan = scanInFlight
-        scan(force: true)
+        scan(.invalidate)
     }
 
     @objc private func volumesChanged(_ notification: Notification) {
@@ -530,25 +550,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func scheduleScan() {
         refreshTask?.cancel()
-        let task = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            // Preserve notifications received mid-scan. Intermediate writes
-            // inside an installer should not reset an unchanged live grid.
-            if scanInFlight { needsRescan = true }
-            else { scan() }
-        }
+        let task = DispatchWorkItem { [weak self] in self?.scan() }
         refreshTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: task)
     }
 
-    private func scan(force: Bool = false) {
+    private func scan(_ request: ScanRequest = .automatic) {
         guard ready else { return }
         guard !scanInFlight else {
-            needsRescan = needsRescan || force
+            if let pendingScan, pendingScan.rawValue >= request.rawValue { return }
+            pendingScan = request
             return
         }
         scanInFlight = true
-        if settings.window != nil { settings.scanning = true }
+        if settings.window != nil && !settings.scanning { settings.scanning = true }
         let entries = sources.items
         scanQueue.async { [weak self] in
             let monitor = AppSourceMonitor(sources: entries) { [weak self] in self?.scheduleScan() }
@@ -563,14 +578,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 scanInFlight = false
+                let next = pendingScan
+                pendingScan = nil
                 // A source edit or Finder removal invalidates both the entries
                 // and the installation history captured before that change.
-                if invalidatedScan {
-                    invalidatedScan = false
-                    needsRescan = false
-                    scan(force: true)
+                if next == .invalidate {
+                    scan(.invalidate)
                     return
                 }
+                #if OLDPAD_QA
+                completedScans += 1
+                #endif
                 // A write can land between reading a missing file and watching
                 // it. Recheck each new stage once, then wait for file events.
                 let recheck = !monitor.pendingInstallations.isSubset(of: sourceMonitor?.pendingInstallations ?? [])
@@ -585,16 +603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 } != true
                 catalog = results
                 if settings.window != nil {
-                    settings.scanning = false
+                    if next == nil { settings.scanning = false }
                     settings.hasHiddenApps = collections.hasHiddenApps(in: results)
                 }
-                if force || changed {
-                    if force { icons.stop(clear: true) }
+                if request != .automatic || changed {
+                    if request != .automatic { icons.stop(clear: true) }
                     surface?.refresh(results)
                 }
-                if needsRescan {
-                    needsRescan = false
-                    scan(force: true)
+                if let next {
+                    scan(next)
                 } else if recheck {
                     scheduleScan()
                 }
@@ -648,6 +665,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                dockHeight: bottom > 12 ? bottom : 0)
         let view = Surface(geo: geo, icons: icons, page: page, backdrop: wallpaper ?? fallback,
                            dim: wallpaper != nil, collections: collections)
+        // Freeze the schedule once. An asynchronous time sample is for a later opening.
+        #if DEBUG || OLDPAD_QA
+        let clock = settings.lockedDate ?? eventTime.currentDate
+        let localDate = settings.lockedDate ?? Date()
+        let counters = FestivalClock.counters(in: settings.eggDefaults)
+        #else
+        let clock = eventTime.currentDate
+        let localDate = Date()
+        let counters = settings.eggDefaults
+        #endif
+        let festival = clock.flatMap { Festival.active(at: $0) }
+        let allowed = EggKind.selected(for: festival)
+        var daily = allowed.contains(.dailyIcon)
+        #if OLDPAD_QA
+        if settings.lockedDate == nil {
+            view.eggs.preview = eggPreview
+            daily = eggPreview?.icon != nil
+        }
+        #endif
+        view.eggs.configure(festival, at: localDate, festivalDate: clock, defaults: counters, daily: daily)
+        view.moonNight = allowed.contains(.moon) && EggSchedule.isMoonNight(clock ?? localDate)
+        #if OLDPAD_QA
+        if settings.lockedDate == nil { view.moonNight = eggPreview?.moon == true }
+        #endif
         view.setGestureBanner(visible: settings.needsBanner)
         monitor.setDragDetection(true)
         view.activeDragContact = { [weak monitor] in monitor?.activeDragContact }
@@ -658,11 +699,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         view.onSettings = { [weak self, weak view] in
             guard let self, let view, surface === view else { return }
-            presentSettings(guide: false)
+            presentSettings()
         }
+        #if DEBUG || OLDPAD_QA
+        view.onEggDebug = { [weak self, weak view] in
+            guard let self, let view, surface === view, presenting, !inMenu else { return }
+            presentSettings(page: .eggDebug)
+        }
+        #endif
         view.onGestureGuide = { [weak self, weak view] in
             guard let self, let view, surface === view else { return }
-            presentSettings(guide: true)
+            presentSettings(page: .gestures)
         }
         view.onDismissGestureBanner = { [weak self, weak view] in
             guard let self, let view, surface === view else { return }
@@ -733,7 +780,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let surface else { return }
         presenting = show
         panel?.setRefreshActive(show)
+        // Cancelling a confirmation or drag can immediately refresh the grid.
+        // Those callbacks must see a closing window before restoring any art.
+        panel?.ignoresMouseEvents = !show
         if !show {
+            surface.refreshEggVisibility()
             checkingLaunch = nil
             surface.confirmation?.cancel()
             surface.appMenu.finishEditing(commit: true)
@@ -744,18 +795,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if let recovery = collections.recovery {
             surface.showNotice(recovery.message, kind: .warning)
         }
-        panel?.ignoresMouseEvents = !show
         let start = visibility
         let end: CGFloat = show ? 1 : 0
         let duration = (show ? 0.19 : 0.15) * Double(abs(end-start))
         transition.animate(in: surface, duration: duration) { [weak self] t in
             guard let self else { return }
             render(start+(end-start)*(1-(1-t)*(1-t)*(1-t)))
-            if t == 1 && !show { dismiss() }
+            guard t == 1 else { return }
+            if !show { dismiss() }
+            else if !checkedOpening {
+                checkedOpening = true
+                #if DEBUG || OLDPAD_QA
+                if settings.lockedDate == nil { eventTime.panelDidOpen() }
+                #else
+                eventTime.panelDidOpen()
+                #endif
+                surface.eggs.opened(in: surface)
+            } else {
+                // A fast reversal can reuse the same window before dismiss() runs.
+                surface.refreshEggVisibility()
+            }
         }
     }
 
     private func dismiss(hideApp: Bool = true) {
+        checkedOpening = false
+        surface?.eggs.dismiss()
         checkingLaunch = nil
         panel?.setRefreshActive(false)
         transition.stop()
@@ -795,8 +860,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case .moved:
                 collections.didUninstall(removal.appID)
                 catalog?.removeAll { $0.appID == removal.appID }
-                invalidatedScan = scanInFlight
-                scan(force: true)
+                scan(.invalidate)
             case .cancelled: break
             case .failed(let message):
                 scan()
@@ -875,7 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   catalog?.contains(where: { $0.appID == app.appID && $0.url == app.url && $0.version == app.version }) == true
             else {
                 reportNotice("“\(app.name)”暂时不可用，请检查应用位置或磁盘连接。", kind: .warning)
-                scan(force: true)
+                scan(.reload)
                 return
             }
             openApplication(app)

@@ -65,7 +65,7 @@ final class Tile: TopView {
     let item: GridItem
     let number: Int
     let iconView = BitmapView()
-    let label = NSTextField(labelWithString: "")
+    let label: NSTextField?
     let large: LargeFolderMetrics?
     private(set) weak var container: Tile?
     private(set) var members = [Tile]()
@@ -89,6 +89,7 @@ final class Tile: TopView {
          showHiddenBadge: Bool, reusing artwork: GridArtwork, inlineFrame: CGRect? = nil) {
         self.item = item
         self.number = number
+        label = inlineFrame == nil ? NSTextField(labelWithString: item.name) : nil
         large = item.isLarge ? LargeFolderMetrics(geo: geo, slot: slot) : nil
         let box = inlineFrame ?? geo.tile(slot, large: item.isLarge)
         super.init(frame: box)
@@ -102,21 +103,22 @@ final class Tile: TopView {
         iconView.wantsLayer = true
         iconView.layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(iconView)
-        label.stringValue = item.name
-        label.alignment = .center
-        label.lineBreakMode = .byTruncatingMiddle
-        label.maximumNumberOfLines = 1
-        label.font = .systemFont(ofSize: geo.dy < 135 ? 12 : 13, weight: .regular)
-        label.textColor = .white
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        shadow.shadowBlurRadius = 2.0
-        label.shadow = shadow
-        label.frame = CGRect(x: 3, y: (centerY + side/2 + 1).rounded(),
-                             width: bounds.width-6, height: 20)
-        label.cell?.truncatesLastVisibleLine = true
-        if inlineFrame == nil { addSubview(label) }
+        if let label {
+            label.alignment = .center
+            label.lineBreakMode = .byTruncatingMiddle
+            label.maximumNumberOfLines = 1
+            label.font = .systemFont(ofSize: geo.dy < 135 ? 12 : 13, weight: .regular)
+            label.textColor = .white
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
+            shadow.shadowOffset = NSSize(width: 0, height: -1)
+            shadow.shadowBlurRadius = 2.0
+            label.shadow = shadow
+            label.frame = CGRect(x: 3, y: (centerY + side/2 + 1).rounded(),
+                                 width: bounds.width-6, height: 20)
+            label.cell?.truncatesLastVisibleLine = true
+            addSubview(label)
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(item.name)
@@ -303,6 +305,10 @@ final class PageDeck: TopView {
     #endif
 
     var onPage: ((_ page: Int, _ count: Int, _ animateIndicator: Bool) -> Void)?
+    // The opening page stops being a safe anchor before the page number
+    // changes (interactive swipe, drag, folder or replacement grid).
+    var onLeaveGrid: (() -> Void)?
+    var onVisibleIconReady: (() -> Void)?
     var onPress: ((AppEntry) -> Void)?
     var onOpenFolder: ((AppFolder) -> Void)?
     var onLift: ((Tile, CGPoint, ThreeFingerSource?) -> Bool)?
@@ -341,14 +347,13 @@ final class PageDeck: TopView {
     }
 
     func clear() {
+        if !items.isEmpty { onLeaveGrid?() }
         cancelPress()
         arranging = false
         stopPrefetch()
         removeSnap()
         discardMetal()
         tracking = false
-        mouseStart = nil
-        mouseItem = nil
         if !isInsideFolder { icons.stop() }
         pages.values.forEach { $0.removeFromSuperview() }
         pages.removeAll()
@@ -356,10 +361,6 @@ final class PageDeck: TopView {
         layout = GridPages([], capacity: geo.capacity)
         selected = nil
         selectedMember = nil
-    }
-
-    func display(_ matches: [AppEntry], at index: Int, searching: Bool, selectURL: URL? = nil) {
-        displayGrid(matches.map(GridItem.app), at: index, searching: searching, selectURL: selectURL)
     }
 
     // Pin only the return page for the duration of a search. A forced scan
@@ -381,10 +382,9 @@ final class PageDeck: TopView {
         }
     }
 
-    func displayGrid(_ matches: [GridItem], at index: Int, searching: Bool = false,
-                     selectURL: URL? = nil, covered: Bool = false, reusing artwork: GridArtwork = [:]) {
-        displayPages(GridPages(matches, capacity: geo.capacity), at: index, searching: searching,
-                     selectURL: selectURL, covered: covered, reusing: artwork)
+    func display(_ apps: [AppEntry], at index: Int, searching: Bool = false, reusing artwork: GridArtwork = [:]) {
+        displayPages(GridPages(apps.map(GridItem.app), capacity: geo.capacity), at: index,
+                     searching: searching, reusing: artwork)
     }
 
     func displayPages(_ contents: GridPages, at index: Int, searching: Bool = false,
@@ -482,7 +482,9 @@ final class PageDeck: TopView {
             }
             if !tile.iconReady {
                 tile.onIconReady = { [weak self, weak group] in
-                    if group?.tiles.allSatisfy(\.iconReady) == true { self?.prepareMetal() }
+                    guard let self, let group else { return }
+                    if group === self.pages[self.page] { self.onVisibleIconReady?() }
+                    if group.tiles.allSatisfy(\.iconReady) { self.prepareMetal() }
                 }
             }
             group.tiles.append(tile)
@@ -802,6 +804,7 @@ final class PageDeck: TopView {
         stopPrefetch()
         // A drag can visit one unsaved page just outside the real range.
         let target = allowTemporary ? max(-1, min(number, pageCount)) : max(0, min(number, pageCount-1))
+        if target != page { onLeaveGrid?() }
         let end = CGFloat(target)
         let handoff = tracking && metalVisible && metalRate != nil &&
             abs(position-end) <= 1.6 && metal?.covers(from: position, to: end, lastPage: pageCount-1) == true
@@ -874,6 +877,7 @@ final class PageDeck: TopView {
     private func apply(delta: CGFloat, at time: TimeInterval) {
         let next = drag.move(by: delta / max(1, bounds.width), time: time, lastPage: pageCount-1)
         if !triedMetal {
+            onLeaveGrid?()
             triedMetal = true
             beginMetal(to: next)
         }
@@ -957,6 +961,7 @@ final class PageDeck: TopView {
     func arrange(_ value: Bool, preservingSelection: Bool = false) {
         arranging = value
         if value {
+            onLeaveGrid?()
             stopPrefetch()
             if !preservingSelection { select(nil) }
         } else if !tracking && snap == nil && metal == nil {

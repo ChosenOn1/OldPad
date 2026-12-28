@@ -28,9 +28,62 @@ codesign --verify --strict .build/Check/Build/Products/Release/OldPad.app
 
 [布局保护测试](../Tests/LayoutStorageTest.swift) 使用内存偏好。图形测试可执行 `.build/OldPadQA --internal --layout-recovery --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES`，验证临时布局确认、取消、重开和迟到回调。
 
+### 彩蛋专项
+
+正式版（Release）将 `#oldpad-time` 当作普通搜索。编译时排除调试页和模拟时钟，忽略旧版本留下的时间锁，照常按节日窗口校时。
+
+手动调试时，在 Xcode 中以 Debug 运行 OldPad。在启动台主搜索框完整输入 `#oldpad-time` 并回车，进入设置中的「彩蛋调试」。选择本地日期和时间，查看命中节日，点击「锁定时间」。下次打开时按该时刻判断，直到点击「清除」。锁定跨重启保留，期间跳过联网校时，普通设置也提供该入口。清除后下次打开设置时隐藏。重新锁定会重置调试次数。Debug 将彩蛋时间锁和出现次数单独保存，其他偏好和布局仍与正式版共用。独立的 OldPadQA 测试程序每次运行使用临时偏好。
+
+每次打开只选一次。主题节日独占，即使南瓜没有抽中也不补抽。仅改变导航点的节日可与日常图标共存，优先于满月。主网格翻页保留烟花、飘雪、搜索装饰和导航图案，清除图标装饰。搜索、分组和确认层会隐藏彩蛋，返回只恢复可跨页的部分，烟花沿用首次打开的时间线。进入设置时收起启动台。
+
+以下用例使用独立偏好。日期测试覆盖 12 个节日、农历闰月、时区、优先级与调试隔离。窗口测试通过搜索口令切换日期，再验证主网格、搜索、翻页、分组、关闭重开和清除。运行期间保持桌面解锁，让测试窗口获得焦点。追加 `--force-ca` 可验证 Core Animation 翻页。可用 2027 年 2 月 6 日、2 月 14 日、10 月 31 日和 12 月 25 日分别查看春节、情人节、万圣节和圣诞节。
+
+```sh
+mkdir -p .build
+xcrun swiftc -swift-version 5 -warnings-as-errors -D DEBUG -module-cache-path "$TMPDIR/OldPadModuleCache" OldPad/EventTime.swift OldPad/EggSchedule.swift OldPad/Festival.swift Tests/FestivalTest.swift -o .build/FestivalTest
+.build/FestivalTest
+./Tests/build-qa.sh
+.build/OldPadQA --internal --festivals --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
+离屏检查口令时，按[应用分身专项](#应用分身专项)中的命令编译 `PageInteractionTest`，只运行 `.build/PageInteractionTest --egg-isolation`。默认验证正式版的搜索和旧时间锁处理。编译时加 `-D DEBUG` 可验证开发版的调试入口。
+
+双击 [PreviewEggs.command](../Tests/PreviewEggs.command) 打开测试菜单。输入编号预览单个效果或组合。输入 `5 1 6` 可在第一行第六列预览小猫与月相，按 Esc 收起，回到菜单后输入 `q` 退出。测试程序使用内存布局，绕过时间和概率判断，不写入正式版的出现次数。指定位置时可强制查看净空不足的格子，须选有普通应用的位置。日常彩蛋的强制预览参数只编译进 OldPadQA。
+
+从项目根目录运行以下专项。窗口用例期间请保持面板焦点。仅指定 `--eggs` 时自动检查组合、翻页中断、搜索、分组、布局变化、空闲释放和收起。添加效果参数后进入手动预览。
+
+```sh
+xcrun swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$TMPDIR/OldPadModuleCache" OldPad/EggSchedule.swift Tests/EggScheduleTest.swift -o .build/EggScheduleTest
+.build/EggScheduleTest
+./Tests/build-qa.sh
+.build/OldPadQA --eggs --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
+例如，分别执行以下命令预览效果。可用 `--internal` 或 `--external` 指定显示器。行列从 1 开始，`-LastPage` 从 0 开始。
+
+```sh
+.build/OldPadQA --eggs --nap -EggRow 2 -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+.build/OldPadQA --eggs --moon -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+.build/OldPadQA --eggs --kitten --moon -EggRow 1 -EggColumn 6 -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
+[EggSchedule.swift](../OldPad/EggSchedule.swift) 内置 2026 至 2031 年的满月时刻。发版时按[美国海军天文台的月相年表](https://aa.usno.navy.mil/api/moon/phases/year?year=2031)补充后续年份的 Full Moon 时刻，按 UTC 存储并同步更新年度数量测试。运行时按电脑当前时区确定当地满月日。三个彩蛋都不会触发网络取时。
+
+### 网络时间专项
+
+[EventTime](../OldPad/EventTime.swift) 在面板完成打开时根据 [Festival.periods](../OldPad/Festival.swift) 检查是否需要取时。正式版只用打开时已有的可用时间判断节日。没有可用时间时，本次不显示节日，取时成功后下次打开生效。以下测试使用临时偏好，默认用模拟时间和响应验证请求范围、过期、重试、取消及离线重启。
+
+```sh
+mkdir -p .build
+xcrun swiftc -swift-version 5 -warnings-as-errors -target arm64-apple-macosx14.0 -module-cache-path "$TMPDIR/OldPadModuleCache" OldPad/EventTime.swift Tests/EventTimeTest.swift -o .build/EventTimeTest
+.build/EventTimeTest
+```
+
+需要验证[真实接口](Privacy.md#按需获取网络时间)时，单独运行 `.build/EventTimeTest --live`。测试临时提供一个覆盖当前时间的活动区间，检查 HTTPS 取时和第二次打开时复用结果，不修改正式版配置。
+
 ### 新应用自动收录专项
 
-窗口测试在临时目录中复制独立的测试应用，验证一次复制完成、分阶段安装、搜索期间完成安装、面板收起后安装以及手动重扫去重。测试使用独立的扫描来源和内存布局，不向日常使用的应用目录写入文件。
+窗口测试在临时目录中复制独立的测试应用，验证一次复制完成、分阶段安装、搜索期间完成安装、面板收起后安装以及手动重扫去重。重叠扫描会检查目录不变时保留确认和拖动、目录变化时取消确认，以及手动重扫的优先级。测试使用独立的扫描来源和内存布局，不向日常使用的应用目录写入文件。
 
 ```sh
 ./Tests/build-qa.sh
@@ -39,7 +92,7 @@ codesign --verify --strict .build/Check/Build/Products/Release/OldPad.app
 
 ### 分组一键启动专项
 
-调度测试使用虚拟时钟和模拟的启动回调。窗口专项使用内存布局，拦截系统启动请求。它会在内屏打开测试面板，请在测试期间保持窗口焦点。
+调度测试使用虚拟时钟，模拟慢盘、超时、校验失败、校验期间应用启动或移除，以及重复和迟到的回调。窗口专项使用内存布局，拦截系统启动请求。它会在内屏打开测试面板，请在测试期间保持窗口焦点。
 
 ```sh
 mkdir -p .build
@@ -64,6 +117,8 @@ sources=(OldPad/*.swift)
 xcrun swiftc "${flags[@]}" -whole-module-optimization -target arm64-apple-macosx14.0 -parse-as-library "${(@)sources:#OldPad/App.swift}" Tests/PageInteractionTest.swift -o .build/PageInteractionTest
 .build/PageInteractionTest --shortcuts
 ```
+
+大分组拖动、成员改名和辅助功能名称可单独运行 `.build/PageInteractionTest --large-groups` 验证。检查普通图标左右插入和让位时，运行 `.build/PageInteractionTest --grid-insertion`。
 
 ### 应用图标
 
@@ -122,7 +177,7 @@ Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控�
 日常修改只验证本次改动及直接受影响的功能。以下脚本会运行全部常规用例，须先取得用户对本次全量验证的明确同意。
 
 ```sh
-./Tests/run.sh
+./Tests/run.sh --all
 ```
 
 脚本执行类型检查、阻塞式弹窗检查、启动来源、应用目录和布局等单元测试，以及使用模拟数据的离屏交互测试。[捏合测试](../Tests/PinchTest.swift)用模拟触点验证四指和五指开合。[手势检测测试](../Tests/GestureDetectionTest.swift)使用模拟偏好区分四指捏合、张开和状态不明的情形，不修改系统开关。离屏测试不会验证真实桌面的输入焦点、触控板手感或程序坞拖放。修改应用管理功能时，只使用临时应用包和模拟回收操作。
@@ -133,7 +188,15 @@ Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控�
 
 ```sh
 ./Tests/build-qa.sh
-.build/OldPadQA --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+.build/OldPadQA --all --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+```
+
+窗口和离屏测试每次只选一个测试模式。缺少模式、拼错模式或混用互斥模式时，进程会在打开测试窗口前以状态码 64 退出。完整流程均须显式使用 `--all`。手势、内存、空闲和压力专项独立运行。只检查窗口参数解析可执行以下命令。
+
+```sh
+mkdir -p .build
+xcrun swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$TMPDIR/OldPadModuleCache" Tests/WindowTestMode.swift Tests/WindowTestModeTest.swift -o .build/WindowTestModeTest
+.build/WindowTestModeTest
 ```
 
 `OldPadQA` 使用内存布局，搜索测试采用模拟应用「卫星」「卫星地图」。完整用例还会读取本机应用目录、检查翻页，并启动脚本生成的 `.build/OldPadLaunchProbe.app` 来验证启动后收起面板。测试构建不执行真实回收操作。
@@ -152,6 +215,17 @@ Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控�
 ```
 
 ### 设置与手势提醒
+
+登录项模型使用模拟服务，覆盖状态刷新、启停、审批、失败、慢响应及重开。快捷键模型用独立偏好和模拟注册器检查冲突、保留键、恢复默认和重启。启动方式专项检查登录事件静默和手动打开。可单独运行对应测试。
+
+```sh
+mkdir -p .build
+xcrun swiftc -swift-version 5 OldPad/LoginItem.swift Tests/LoginItemTest.swift -o .build/LoginItemTest && .build/LoginItemTest
+xcrun swiftc -swift-version 5 OldPad/LauncherHotKey.swift Tests/LauncherHotKeyTest.swift -o .build/LauncherHotKeyTest && .build/LauncherHotKeyTest
+xcrun swiftc -swift-version 5 OldPad/LaunchPolicy.swift Tests/LaunchPolicyTest.swift -o .build/LaunchPolicyTest && .build/LaunchPolicyTest
+```
+
+设置窗口专项在单独的偏好域中录制快捷键，验证 Esc、切页、关窗、过期事件及恢复默认。通用页只读取登录项状态，不注册或注销。
 
 ```sh
 .build/OldPadQA --settings --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
@@ -179,8 +253,11 @@ Sparkle 使用系统接口重启，无法直接传入启动参数。[更新控�
 .build/OldPadQA --internal --folders --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 .build/OldPadQA --internal --hidden-apps --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 .build/OldPadQA --internal --app-actions --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
+.build/OldPadQA --internal --dock-paging --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 .build/OldPadQA --internal --menu-cover --no-capture -LastPage 0 -DisablePinch YES -DisableFiveFingerPinch YES
 ```
+
+`--dock-paging` 在测试窗口内模拟左右固定的程序坞，检查同一个图标能来回翻页并移交给程序坞。需至少两页应用，拖放在进程内截获，不改系统程序坞。
 
 `--internal` 指定内置屏幕，连接外接显示器后可换成 `--external`。省略屏幕参数时按鼠标所在位置选择。`-DisablePinch YES -DisableFiveFingerPinch YES` 关闭测试进程的全局手势监听。
 

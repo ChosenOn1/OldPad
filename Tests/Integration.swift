@@ -241,7 +241,7 @@ extension AppDelegate {
                 deck.scroll(dx: 0, dy: 0, phase: .ended, time: t+0.1)
                 await delay(60)
                 check(deck.metalActive, "reload during Metal release")
-                deck.display(apps, at: 0, searching: false)
+                deck.display(apps, at: 0)
                 check(gridRestored() && deck.page == 0, "reload stops Metal and restores the grid")
                 await delay(450)
                 check(gridRestored() && deck.qaVisiblePosition == 0, "late drawables cannot overwrite the reloaded page")
@@ -254,7 +254,7 @@ extension AppDelegate {
                 let animated = deck.metalActive || layers.allSatisfy { $0.animation(forKey: key) != nil }
                 check(deck.subviews.count == 3 && layers.count == 3 && animated,
                       "all three pages prepared for a long snap")
-                deck.display(apps, at: 0, searching: false)
+                deck.display(apps, at: 0)
                 check(gridRestored() && layers.allSatisfy { $0.animation(forKey: key) == nil } && deck.page == 0,
                       "reload cancels pending snap")
                 await delay(360)
@@ -281,7 +281,7 @@ extension AppDelegate {
         if deck.pageCount >= 4 {
             // Start at page 2 with pages 1–3 loaded, then reverse while the
             // first page is only partly retired to make room for page 4.
-            deck.display(apps, at: 1, searching: false)
+            deck.display(apps, at: 1)
             await delay(750)
             var interrupted = false
             deck.onPagingWork = { [weak deck] task, _ in
@@ -708,6 +708,7 @@ extension AppDelegate {
         denied.confirmButton.performClick(nil)
         denied.confirmButton.performClick(nil)
         check(panel == nil && authorizations.count == 1 && recycled.isEmpty, "approval only requests access once")
+        check(makeMenu().item(withTitle: "设置…")?.isEnabled == false, "settings stay disabled while waiting for Finder")
         toggle()
         check(panel == nil, "shortcut cannot cover the system permission prompt")
         authorizations[0](OSStatus(errAEEventNotPermitted))
@@ -815,7 +816,7 @@ extension AppDelegate {
                 log("FAIL missing group menu target")
                 exit(1)
             }
-            let view: NSView = tile.item.isLarge ? tile.label : tile.iconView
+            let view: NSView = tile.item.isLarge ? tile.label! : tile.iconView
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
             let original = surface.onContextMenu
             var result: NSMenu?
@@ -1056,6 +1057,19 @@ extension AppDelegate {
         }
         ui.collections.setHidden(true, for: apps[0])
         ui.refresh(apps)
+        guard let editor = ui.field.currentEditor() as? NSTextView else {
+            check(false, "missing search editor before managing hidden apps")
+            return
+        }
+        editor.setMarkedText("wei", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(editor.hasMarkedText() && makeMenu().item(withTitle: "设置…")?.isEnabled == false && !disabled(),
+              "composition blocks settings but keeps hidden app management available")
+        editor.insertText("微", replacementRange: editor.markedRange())
+        check(ui.query == "微" && makeMenu().item(withTitle: "设置…")?.isEnabled == true,
+              "settings available after composition ends")
+        press(53)
+        check(ui.query.isEmpty && root.tile(at: 0) != nil, "Escape restores the grid after composition")
         let single = open()
         check(single.titleField.stringValue == "隐藏的应用" && !single.titleField.isEditable &&
               single.deck.count == 1 && single.deck.onContext != nil,
@@ -1255,7 +1269,7 @@ extension AppDelegate {
         await rename("取消改名", cancel: true)
         check(root.entry(at: 0)?.name == apps[0].name, "Escape restores the original app name")
         await rename("星图工具", cancel: false)
-        check(root.tile(at: 0)?.label.stringValue == "星图工具" && root.entry(at: 0)?.url == apps[0].url,
+        check(root.tile(at: 0)?.label?.stringValue == "星图工具" && root.entry(at: 0)?.url == apps[0].url,
               "Return renames the label without moving the app")
         for query in ["星图工具", "xtgj", apps[0].name] {
             search(query)
@@ -1459,6 +1473,46 @@ extension AppDelegate {
               "dissolve expands in the edited group order and shifts following apps")
     }
 
+    // Simulate a pinned Dock on both sides without touching the system preference.
+    private func verifyDockPaging() async {
+        guard let ui = surface, let window = panel, ui.deck.pageCount > 1,
+              let tile = ui.deck.tile(at: 0), let app = tile.item.app else {
+            check(false, "dock paging needs two pages and an initial application")
+            return
+        }
+        let deck = ui.deck, dock = window.dockDrag
+        let original = dock.region
+        defer { dock.region = original; dock.inspect = nil }
+        var offered: URL?
+        dock.inspect = { offered = $0.item as? URL }
+        let frame = ui.bounds
+        let start = deck.convert(deck.geo.center(0), to: nil)
+        check(deck.onLift?(tile, start, nil) == true, "lift first app for side Dock test")
+        func drag(_ x: CGFloat) {
+            let point = ui.convert(CGPoint(x: x, y: frame.midY), to: nil)
+            let event = NSEvent.mouseEvent(with: .leftMouseDragged, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            window.sendEvent(event)
+        }
+        // Position the Dock edge just past the unadjusted paging margin.
+        let limit = deck.geo.center(0).x - deck.geo.dx / 2 - 12
+        let inset = ceil(min(frame.width * 0.1, limit) / 2)
+        for left in [false, true] {
+            let visible = frame.divided(atDistance: inset - 2, from: left ? .minXEdge : .maxXEdge).remainder
+            dock.region = DockRegion(frame: frame, visible: visible, orientation: left ? "left" : "right")
+            let x = inset + min(10, (limit - inset) / 2)
+            drag(left ? x : frame.width - x)
+            let target = left ? 0 : 1
+            for _ in 0..<150 where deck.page != target || deck.turningForDrag { await delay(10) }
+            check(deck.page == target && ui.organizer.dragging && offered == nil,
+                  "the strip beside a pinned Dock turns one page with the original app lifted")
+        }
+        drag(inset - 1)
+        check(offered == app.url && !ui.organizer.dragging && deck.entry(at: 0)?.url == app.url,
+              "entering the Dock exports the original URL without moving its icon")
+    }
+
     // Only local NSEvents. Intercept launches and use the QA memory-only store.
     private func verifyFolders() async {
         guard let ui = surface, let window = panel, let apps = catalog, apps.count >= 3 else {
@@ -1526,7 +1580,13 @@ extension AppDelegate {
             check(false, "no lift after \(CACurrentMediaTime() - time)s, key \(window.isKeyWindow), " +
                   "tile \(tile?.number ?? -1), bitmap \(tile?.iconReady == true), Metal \(grid.metalActive)")
         }
-        let outside = ui.convert(CGPoint(x: 12, y: ui.bounds.midY), to: nil)
+        let dockRegion = window.dockDrag.region
+        func edgePoint(_ edge: CGRectEdge) -> CGPoint {
+            let distance = dockRegion.edge == edge ? dockRegion.inset + 1 : 12
+            let x = edge == .minXEdge ? distance : ui.bounds.maxX - distance
+            return ui.convert(CGPoint(x: x, y: ui.bounds.midY), to: nil)
+        }
+        let outside = edgePoint(.minXEdge)
         // The first event outside starts a dwell. A stationary pointer must
         // complete it without needing another drag event or a mouse-up.
         func waitForExit() async {
@@ -1781,7 +1841,7 @@ extension AppDelegate {
             await delay(360)
             let title = settled.titleFrame
             await clickTitle(settled.convert(CGPoint(x: title.midX, y: title.midY), to: nil))
-            check(settled.editing, "the title is editable inside the moving container")
+            check(settled.titleField.currentEditor() != nil, "the title is editable inside the moving container")
             press(53)
             click(settled.convert(CGPoint(x: settled.cardFrame.minX + 8, y: title.midY), to: nil))
             // Let the refresh request expire without moving the pointer or taking a screenshot.
@@ -2142,7 +2202,7 @@ extension AppDelegate {
         await clickTitle(titlePoint)
         title.currentEditor()?.string = "取消改名"
         press(53)
-        check(!opened().editing && title.stringValue == "未命名", "Escape cancels only title editing")
+        check(opened().titleField.currentEditor() == nil && title.stringValue == "未命名", "Escape cancels only title editing")
         await clickTitle(titlePoint)
         guard let editor = opened().titleField.currentEditor() as? NSTextView else {
             check(false, "folder title editor")
@@ -2213,7 +2273,7 @@ extension AppDelegate {
             return
         }
         let iconFrame = folderTile.iconView.frame
-        let labelFrame = folderTile.label.frame
+        let labelFrame = folderTile.label!.frame
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         await hold(source)
         let views = ui.subviews.count
@@ -2226,7 +2286,7 @@ extension AppDelegate {
               "existing folder brightens within its own plate without a second frame")
         check(abs(live.transform.m11 - scale) < 0.001 && abs(live.transform.m22 - scale) < 0.001 &&
               folderTile.iconView.bitmap === artwork && folderTile.iconView.frame == iconFrame &&
-              folderTile.label.frame == labelFrame && CATransform3DIsIdentity(folderTile.layer!.transform),
+              folderTile.label?.frame == labelFrame && CATransform3DIsIdentity(folderTile.layer!.transform),
               "only the folder artwork scales, preserving label, cached image and hit area")
         let edge = CGPoint(x: target.x, y: target.y + root.geo.icon * 0.43)
         mouse(.leftMouseDragged, edge)
@@ -2447,7 +2507,7 @@ extension AppDelegate {
         // Exercise real page animations under the same lifted icon. Only
         // the simulated contact count and the in-memory catalog are local.
         let left = outside
-        let right = ui.convert(CGPoint(x: ui.bounds.maxX - 12, y: ui.bounds.midY), to: nil)
+        let right = edgePoint(.maxXEdge)
         func liftToEdge(_ start: CGPoint, _ edge: CGPoint) {
             let initialPanel = ui.folderPanel
             ui.activeDragContact = { ThreeFingerContact(device: 1, began: 0) }
@@ -2530,7 +2590,7 @@ extension AppDelegate {
         liftToEdge(target, ui.convert(CGPoint(x: ui.bounds.width * 0.94, y: ui.bounds.midY), to: nil))
         await delay(550)
         check(root.page == 0 && ui.organizer.dragging, "a folder can wait outside the narrower paging strip")
-        mouse(.leftMouseDragged, right)
+        mouse(.leftMouseDragged, ui.convert(CGPoint(x: ui.bounds.maxX - 12, y: ui.bounds.midY), to: nil))
         await reach(1)
         mouse(.leftMouseDragged, source)
         let secondStart = root.currentRange.lowerBound
@@ -2654,7 +2714,7 @@ extension AppDelegate {
         check(panel == nil && surface == nil, "panel dismissed after refresh test")
     }
 
-    private func verifyDeck() async {
+    private func verifyDeck(gesturesOnly: Bool = false) async {
         guard let ui = surface, let window = panel else { check(false, "panel creation"); return }
         let deck = ui.deck
         let g = deck.geo
@@ -2666,13 +2726,16 @@ extension AppDelegate {
         sample("first grid")
         autoreleasepool { capture("grid") }
         verifyBitmaps("grid icons")
-        if CommandLine.arguments.contains("--gestures") { await checkPagingGestures(deck, window) }
+        if gesturesOnly {
+            check(deck.pageCount > 1, "gesture test needs multiple pages")
+            await checkPagingGestures(deck, window)
+        }
         for p in 0..<deck.pageCount {
             deck.go(p)
             await delay(460)
             check(deck.page == p && deck.subviews.count <= 3, "page \(p+1)")
             verifyBitmaps("page icons")
-            if CommandLine.arguments.contains("--gestures"), let apps = catalog {
+            if gesturesOnly, let apps = catalog {
                 let group = deck.subviews.first { $0.layer?.sublayerTransform.m41 == 0 }
                 let tiles = group?.subviews.compactMap { $0 as? Tile } ?? []
                 let start = p * g.capacity
@@ -2689,6 +2752,7 @@ extension AppDelegate {
             }
         }
         sample("after paging")
+        if gesturesOnly { return }
         // Use two deterministic matches and start on page two so clearing
         // search also exercises navigation back to the original page.
         let names = ["卫星", "卫星地图"]
@@ -2788,7 +2852,7 @@ extension AppDelegate {
             grid?.refresh(all)
             let pages = grid?.deck.pageCount ?? 0
             for i in 0..<pages {
-                if i > 0 { grid?.deck.display(all, at: i, searching: false) }
+                if i > 0 { grid?.deck.display(all, at: i) }
                 await delay(120)
             }
             grid?.deck.clear()
@@ -3029,10 +3093,27 @@ extension AppDelegate {
         let deck = ui.deck
         let initial = deck.count
         let page = deck.page
+        // Deliver already-debounced notifications in one main-actor turn so
+        // even a fast scan cannot return before the pending request is set.
+        @MainActor func overlappingScans(manual: Bool = false) async {
+            let before = completedScans
+            simulateScanEvent()
+            simulateScanEvent()
+            if manual { perform(makeMenu(), "重新扫描应用") }
+            simulateScanEvent()
+            await waitFor("a scan in progress gets a follow-up") { self.completedScans >= before + 2 }
+        }
+        var answers = [Bool]()
+        ui.confirm(icon: NSImage(size: NSSize(width: 32, height: 32)), title: "测试确认",
+                   detail: "仅检查扫描期间的交互状态", action: "确认", destructive: true) { answers.append($0) }
+        guard let prompt = ui.confirmation else { check(false, "missing scan test prompt"); return }
+        await overlappingScans()
+        check(ui.confirmation === prompt && answers.isEmpty, "unchanged automatic scans preserve the live prompt")
         try files.copyItem(at: fixture, to: target)
         await waitFor("complete copy automatically adds one grid item") {
             found() && deck.count == initial + 1
         }
+        check(ui.confirmation == nil && answers == [false], "a real catalog change still cancels the prompt once")
         check(deck.page == page && panel?.isVisible == true, "installation leaves the current page open")
         deck.go(deck.pageCount - 1)
         await delay(450)
@@ -3041,6 +3122,14 @@ extension AppDelegate {
             return tile.item.url?.standardizedFileURL == target.standardizedFileURL && tile.iconReady
         }
         await waitFor("new icon rendered at end of last page", visible)
+        guard let last = deck.currentRange.last, let tile = deck.tile(at: last) else {
+            check(false, "missing installed tile"); return
+        }
+        let point = deck.convert(CGPoint(x: tile.frame.midX, y: tile.frame.midY), to: nil)
+        check(deck.onLift?(tile, point, nil) == true, "lift the temporary application")
+        await overlappingScans()
+        check(ui.organizer.dragging && deck.tile(at: last) === tile, "unchanged scans keep the drag and its tile")
+        ui.organizer.cancel()
         try files.removeItem(at: target)
         await waitFor("removal detected") { !found() && deck.count == initial }
         // Use a fresh path so Bundle cannot have a previous working executable cached.
@@ -3067,9 +3156,12 @@ extension AppDelegate {
         search("")
         deck.go(deck.pageCount - 1)
         await waitFor("completed install visible in the grid") { deck.count == initial + 1 && visible() }
-        perform(makeMenu(), "重新扫描应用")
-        await delay(900)
-        check(found() && deck.count == initial + 1 && visible(), "manual scan retains one visible icon")
+        let previousTile = deck.currentRange.last.flatMap { deck.tile(at: $0) }
+        await overlappingScans(manual: true)
+        await waitFor("queued manual reload wins over automatic events and retains a single icon") {
+            found() && deck.count == initial + 1 && visible() &&
+                deck.currentRange.last.flatMap { deck.tile(at: $0) } !== previousTile
+        }
         setVisible(false)
         await waitFor("launcher closed") { panel == nil }
         try files.removeItem(at: target)
@@ -3308,13 +3400,40 @@ extension AppDelegate {
         settings.readSystem = { clear }
         settings.refresh()
         check(!settings.showGuide && !settings.needsBanner, "resolving pinch collapses guide even when spread remains on")
+        let hotKey = settings.hotKey
+        let previous = hotKey.active
+        func input(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code)!
+            window.sendEvent(event)
+        }
+        hotKey.begin()
+        input(40)
+        check(hotKey.recording && hotKey.message != nil, "reject a single letter in the recorder")
+        input(53)
+        check(!hotKey.recording && hotKey.active == previous && window.isKeyWindow, "Esc only cancels recording")
+        hotKey.begin()
+        input(40, [.control, .option, .shift, .command])
+        check(!hotKey.recording && hotKey.active?.code == 40, "record and register a custom key")
+        if let previous { handleHotKey(previous.id) }
+        check(window.isKeyWindow && panel == nil, "ignore a retired hotkey event")
+        hotKey.begin()
+        if let current = hotKey.active { handleHotKey(current.id) }
+        check(!hotKey.recording && panel == nil, "the active hotkey cancels recording without opening the panel")
+        hotKey.reset()
+        check(hotKey.active == previous || previous == nil, "reset restores the available default")
+        hotKey.begin()
         settings.page = .general
+        check(!hotKey.recording, "leaving the page cancels recording")
+        for _ in 0..<60 where settings.loginItem.status == nil || settings.loginItem.busy { await delay(50) }
+        check(settings.loginItem.status != nil && !settings.loginItem.busy, "login status refreshed on General")
         perform(makeMenu(), "设置…")
         check(settings.window === window && settings.page == .general, "menu reuses settings window")
-        check(SettingsWindow.Page.allCases == [.general, .gestures, .support, .about] &&
+        check(settings.visiblePages == [.general, .gestures, .support, .about] &&
               SettingsWindow.Page.allCases.allSatisfy {
                   NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil
-              }, "general combines icons and applications and all four sidebar icons exist")
+              }, "default sidebar contains four pages and all sidebar icons exist")
         settings.page = .support
         await delay(150)
         perform(makeMenu(), "设置…")
@@ -3338,7 +3457,9 @@ extension AppDelegate {
         settings.readSystem = { GestureDetection(pinch: nil, spread: true) }
         settings.refresh()
         check(!settings.conflict && !settings.showGuide, "unknown pinch status removes the whole guide")
+        settings.hotKey.begin()
         settings.window?.close()
+        check(!settings.hotKey.recording, "closing settings cancels recording")
 
         settings.readSystem = { conflict }
         setVisible(true)
@@ -3493,108 +3614,439 @@ extension AppDelegate {
         }
     }
 
+    // With a named effect this is a live, manually dismissible preview.
+    // Without one it runs only the deterministic egg checks.
+    private func verifyEggs() async {
+        let args = CommandLine.arguments
+        if args.contains("--kitten") || args.contains("--nap") || args.contains("--moon") {
+            let kind: IconEgg? = args.contains("--kitten") ? .kitten : (args.contains("--nap") ? .nap : nil)
+            let defaults = UserDefaults.standard
+            eggPreview = EggPreview(icon: kind, moon: args.contains("--moon"),
+                                    row: args.contains("-EggRow") ? defaults.integer(forKey: "EggRow") : nil,
+                                    column: args.contains("-EggColumn") ? defaults.integer(forKey: "EggColumn") : nil)
+            setVisible(true)
+            await delay(1100)
+            guard let ui = surface else { return }
+            if let slot = ui.eggs.shownSlot {
+                log("Preview row \(slot / ui.deck.geo.columns + 1), column \(slot % ui.deck.geo.columns + 1)")
+            } else if kind != nil && ui.query.isEmpty {
+                log("No eligible app at this position. Choose a visible app on the opening page.")
+            }
+            capture("egg-preview")
+            log("Preview ready. Press Escape to close.")
+            while panel != nil { await delay(120) }
+            return
+        }
+
+        @MainActor func show(_ preview: EggPreview) async -> Surface {
+            eggPreview = preview
+            setVisible(true)
+            await delay(800)
+            check(surface != nil && panel?.isKeyWindow == true, "egg test panel opened and focused")
+            let ui = surface!
+            if preview.icon != nil {
+                check(ui.eggs.decoration?.superlayer === ui.content.layer, "icon decoration belongs to this panel")
+            }
+            return ui
+        }
+        let peek = EggPreview(icon: .kitten, moon: true, row: 1, column: 2)
+        let nap = EggPreview(icon: .nap, moon: false, row: 2)
+        let cat = await show(peek)
+        check(cat.moonVisible && cat.eggs.shownSlot == 1, "kitten and moon on a chosen cell")
+        capture("eggs-kitten-moon")
+        guard let window = panel, let layer = cat.eggs.decoration else { exit(1) }
+        let center = cat.deck.geo.center(1)
+        let location = cat.convert(center, to: nil)
+        let motion = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
+        window.sendEvent(motion)
+        check(cat.hitTest(center) === cat.deck && cat.eggs.decoration === layer,
+              "decoration passes input through and stays on pointer approach")
+        let t = ProcessInfo.processInfo.systemUptime
+        cat.deck.scroll(dx: -1, dy: 0, phase: .began, time: t)
+        check(layer.superlayer != nil, "sub-threshold movement leaves the decoration")
+        cat.deck.scroll(dx: -25, dy: 0, phase: .changed, time: t + 0.02)
+        check(layer.superlayer == nil && cat.eggs.decoration == nil, "removed before swipe settles")
+        cat.deck.scroll(dx: 0, dy: 0, phase: .cancelled, time: t + 0.04)
+        await delay(400)
+        check(cat.eggs.decoration == nil && cat.moonVisible, "cancelled swipe does not roll again")
+        press(121)
+        await delay(380)
+        check(cat.deck.page == 1 && cat.moonVisible, "moon survives keyboard navigation")
+        capture("eggs-moon-next")
+        press(116)
+        await delay(350)
+        setVisible(false)
+        await delay(250)
+
+        let sleepy = await show(nap)
+        check(!sleepy.moonVisible && (7..<14).contains(sleepy.eggs.shownSlot ?? -1), "nap on specified row")
+        capture("eggs-nap")
+        panel?.acceptsMouseMovedEvents = false
+        let start = clock()
+        await delay(5000)
+        log(String(format: "Nap, 5s process CPU time: %.3fs", Double(clock() - start) / Double(CLOCKS_PER_SEC)))
+        check(sleepy.eggs.decoration != nil && panel?.hasRefreshRequest == false,
+              "nap stays visible without holding a high refresh request")
+        sleepy.refresh(catalog)
+        await delay(250)
+        check(sleepy.eggs.decoration == nil, "layout refresh ends the effect without replay")
+        setVisible(false)
+        await delay(250)
+
+        let find = await show(EggPreview(icon: .kitten, moon: true))
+        find.field.stringValue = "a"
+        find.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: find.field))
+        check(!find.moonVisible && find.eggs.decoration == nil, "search removes icon effect and lunar navigation")
+        press(53)
+        check(find.moonVisible && find.eggs.decoration == nil, "return from search restores only moon phases")
+        setVisible(false)
+        await delay(250)
+
+        eggPreview = peek
+        setVisible(true)
+        surface?.deck.go(1)
+        await delay(650)
+        check(surface?.deck.page == 1 && surface?.moonVisible == true && surface?.eggs.decoration == nil,
+              "early change of page cancels the opening draw")
+        surface?.deck.go(0)
+        setVisible(false)
+        await delay(250)
+
+        let covered = await show(peek)
+        let folder = AppFolder(id: UUID(), title: "QA", apps: Array((covered.catalog ?? []).prefix(2)))
+        covered.deck.onOpenFolder?(folder)
+        check(covered.folderPanel != nil && covered.eggs.decoration == nil,
+              "opening a folder removes the icon decoration")
+        setVisible(false)
+        await delay(250)
+
+        let last = await show(EggPreview(icon: .nap, moon: true))
+        let retiring = { [weak layer = last.eggs.decoration] in layer }
+        press(53)
+        check(last.eggs.decoration == nil && retiring()?.superlayer == nil, "dismissal detaches animation immediately")
+        await delay(400)
+        check(retiring() == nil && surface == nil && panel == nil, "released decoration after Escape")
+        log("Egg checks finished")
+    }
+
+    // Exercise the live window and keyboard route with a private clock suite.
+    // Unlike --eggs the previews below go through the production date resolver.
+    private func verifyFestivals() async {
+        let calendar = Calendar(identifier: .gregorian)
+        func missing(_ description: String) -> Never {
+            log("FAIL \(description) (active=\(NSApp.isActive), hidden=\(NSApp.isHidden), " +
+                "launcher=\(panel?.isVisible == true), settings=\(settings.window?.isVisible == true))")
+            exit(1)
+        }
+        func date(_ month: Int, _ day: Int, _ hour: Int = 20) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour))!
+        }
+        @MainActor func enter(_ string: String, in ui: Surface) {
+            ui.field.stringValue = string
+            ui.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: ui.field))
+        }
+        @MainActor func timeField(in view: NSView) -> NSDatePicker? {
+            if let picker = view as? NSDatePicker, picker.datePickerElements == .hourMinuteSecond { return picker }
+            for child in view.subviews {
+                if let picker = timeField(in: child) { return picker }
+            }
+            return nil
+        }
+        @MainActor func choose(_ day: Date, expecting festival: Festival?) async -> Surface {
+            guard let ui = surface else { missing("Missing panel before command") }
+            enter("#oldpad-time", in: ui)
+            press(36)
+            await delay(180)
+            check(panel == nil && settings.window?.isKeyWindow == true && settings.page == .eggDebug,
+                  "Return retires the panel and opens the debug settings")
+            if festival == .springFestival {
+                guard let content = settings.window?.contentView, let picker = timeField(in: content) else {
+                    missing("Missing time picker")
+                }
+                picker.dateValue = day.addingTimeInterval(37)
+                check(picker.sendAction(picker.action, to: picker.target) &&
+                      settings.draftDate == day.addingTimeInterval(37), "native picker submits seconds")
+                picker.dateValue = day
+                _ = picker.sendAction(picker.action, to: picker.target)
+            } else {
+                settings.draftDate = day
+            }
+            check(settings.selectedFestival == festival, "date picker resolves \(festival?.name ?? "ordinary day")")
+            settings.setEggTime(settings.draftDate)
+            check(settings.lockedDate == day && FestivalClock.locked(in: settings.eggDefaults) == day,
+                  "clock persists before the next opening")
+            setVisible(true)
+            if festival == .springFestival, let opening = surface {
+                enter("app", in: opening)
+                await delay(350)
+                check(opening.eggs.sky?.layer.isHidden == true && opening.eggs.header?.isHidden == true,
+                      "search before opening completes suppresses the initial sky and lanterns")
+                press(53)
+            }
+            await delay(640)
+            guard let next = surface else { missing("Missing panel after locking \(festival?.name ?? "ordinary day")") }
+            check(settings.window == nil && panel?.isKeyWindow == true && next.eggs.festival == festival,
+                  "reopening uses the locked date and keyboard focus")
+            check(next.deck.pageCount >= 2, "multipage fixture")
+            return next
+        }
+        @MainActor func checkSearchAndFolder(_ ui: Surface, marker: Festival?) async {
+            let header = ui.eggs.header
+            let sky = ui.eggs.sky
+            let page = ui.deck.page
+            let count = ui.deck.count
+            enter(" app ", in: ui)
+            check(ui.query == "app" && ui.festivalMarker == nil &&
+                  header?.isHidden != false && sky?.layer.isHidden != false, "padded search hides effects")
+            for spaces in [" ", " \u{3000} "] {
+                enter(spaces, in: ui)
+                check(ui.field.stringValue == spaces && ui.query.isEmpty && ui.deck.count == count &&
+                      ui.deck.page == page && ui.festivalMarker == marker && ui.eggs.decoration == nil &&
+                      header?.isHidden != true && sky?.layer.isHidden != true,
+                      "whitespace restores the grid and persistent effects without replaying icons")
+            }
+            enter("app", in: ui)
+            check(!ui.query.isEmpty && ui.festivalMarker == nil && ui.eggs.decorationCount == 0 &&
+                  header?.isHidden != false && sky?.layer.isHidden != false, "search excludes every effect")
+            press(53)
+            await delay(100)
+            check(ui.query.isEmpty && ui.deck.page == page && ui.festivalMarker == marker &&
+                  header?.isHidden != true && sky?.layer.isHidden != true && ui.eggs.decorationCount == 0,
+                  "Escape restores only persistent ornaments and keeps the page")
+            let folder = AppFolder(id: UUID(), title: "QA", apps: Array((ui.catalog ?? []).prefix(2)))
+            ui.deck.onOpenFolder?(folder)
+            check(ui.folderPanel != nil && ui.festivalMarker == nil &&
+                  header?.isHidden != false && sky?.layer.isHidden != false, "folder has no effects")
+            press(53)
+            await delay(280)
+            check(ui.folderPanel == nil && ui.festivalMarker == marker && ui.eggs.header === header &&
+                  ui.eggs.sky === sky && header?.isHidden != true && sky?.layer.isHidden != true,
+                  "folder exit restores the same layers")
+        }
+        settings.readSystem = { GestureDetection(pinch: false, spread: false) }
+        settings.readMonitor = { ([], true) }
+        setVisible(true)
+        await delay(720)
+        guard let first = surface else { missing("Missing first window") }
+        check(!settings.visiblePages.contains(.eggDebug) && first.eggs.festival == nil, "hidden at startup")
+        enter("#oldpad-tim", in: first)
+        check(first.query == "#oldpad-tim" && settings.window == nil, "partial command stays a normal search")
+        press(53)
+        let spring = await choose(date(2, 6), expecting: .springFestival)
+        guard let header = spring.eggs.header, let sky = spring.eggs.sky else { missing("Missing Spring art") }
+        check(header.superlayer === spring.content.layer && sky.layer.superlayer === spring.content.layer &&
+              !header.isHidden && !sky.layer.isHidden && spring.festivalMarker == nil && !spring.moonVisible,
+              "theme is exclusive and layered on the main page")
+        capture("festival-spring")
+        let grid = spring.deck.geo
+        let savedFrames = (0..<35).map(grid.tile)
+        spring.setGestureBanner(visible: true)
+        if let notice = spring.eggObstruction, header.frame.intersects(notice) {
+            check(header.isHidden && !sky.layer.isHidden, "header yields to gesture notice")
+        }
+        spring.setGestureBanner(visible: false)
+        check(!header.isHidden && savedFrames == (0..<35).map(spring.deck.geo.tile), "header returns without reflow")
+        let drag = CACurrentMediaTime()
+        spring.deck.scroll(dx: 0, dy: 0, phase: .began, time: drag)
+        spring.deck.scroll(dx: -spring.deck.bounds.width / 2, dy: 0, phase: .changed, time: drag + 0.1)
+        await delay(140)
+        check(abs(spring.deck.qaVisiblePosition - 0.5) < 0.01 &&
+              header.presentation()?.isHidden == false && sky.layer.presentation()?.isHidden == false &&
+              header.presentation()?.position == header.position, "half swipe leaves the header and sky in place")
+        log("Spring midpoint Metal=\(spring.deck.metalActive)")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            let layers = sky.layer.sublayers ?? []
+            check(layers.contains { ($0 as? CAEmitterLayer)?.emitterCells?.isEmpty == false },
+                  "snow emitter active during paging")
+            let sparks = layers.flatMap { $0.sublayers ?? [] }.filter {
+                ($0.presentation()?.opacity ?? 0) > 0.01 && $0.animation(forKey: "flight") != nil
+            }
+            check(!sparks.isEmpty, "live fireworks still playing mid-swipe after early search")
+        }
+        spring.deck.scroll(dx: 0, dy: 0, phase: .cancelled, time: drag + 0.25)
+        await delay(420)
+        check(spring.deck.page == 0 && spring.eggs.sky === sky, "cancelled spring swipe preserves sky")
+        press(121)
+        await delay(340)
+        check(spring.deck.page == 1 && spring.eggs.sky === sky && spring.eggs.header === header,
+              "paging keeps fireworks and lanterns")
+        await checkSearchAndFolder(spring, marker: nil)
+        spring.deck.go(0)
+        await delay(300)
+        let newYear = await choose(date(1, 1), expecting: .newYear)
+        check(sky.layer.superlayer == nil && header.superlayer == nil, "previous ornaments were released")
+        guard let burst = newYear.eggs.sky?.layer else { missing("Missing fireworks") }
+        enter("app", in: newYear)
+        await delay(4100)
+        press(53)
+        check(newYear.query.isEmpty && burst.superlayer == nil, "expired fireworks do not restart after search")
+
+        let valentine = await choose(date(2, 14), expecting: .valentine)
+        check(valentine.festivalMarker == .valentine, "marker visible at opening")
+        let start = ProcessInfo.processInfo.systemUptime
+        valentine.deck.scroll(dx: -2, dy: 0, phase: .began, time: start)
+        valentine.deck.scroll(dx: -30, dy: 0, phase: .changed, time: start + 0.03)
+        valentine.deck.scroll(dx: 0, dy: 0, phase: .cancelled, time: start + 0.06)
+        await delay(380)
+        check(valentine.deck.page == 0 && valentine.festivalMarker == .valentine, "cancelled swipe keeps marker")
+        press(121)
+        await delay(350)
+        check(valentine.deck.page == 1 && valentine.festivalMarker == .valentine, "keyboard paging keeps marker")
+        await checkSearchAndFolder(valentine, marker: .valentine)
+        valentine.deck.go(0)
+        await delay(300)
+        let boat = await choose(date(6, 9), expecting: .dragonBoat)
+        check(boat.eggs.header != nil && boat.festivalMarker == .dragonBoat, "boat and zongzi")
+        capture("festival-boat")
+        let moon = await choose(date(9, 15), expecting: .midAutumn)
+        check(moon.eggs.header != nil && moon.festivalMarker == .midAutumn && !moon.moonVisible, "moon cake wins")
+        capture("festival-midautumn")
+        let halloween = await choose(date(10, 31, 23), expecting: .halloween)
+        check((2...3).contains(halloween.eggs.decorationCount), "first opening gets pumpkins")
+        await delay(2100)
+        check(halloween.eggs.decoration == nil, "automatic pumpkin restoration")
+        let again = await choose(date(10, 31, 23), expecting: .halloween)
+        check(again.eggs.decoration != nil, "re-lock resets simulated first use")
+        again.deck.go(1)
+        check(again.eggs.decoration == nil, "pumpkins stop before pages move")
+        again.deck.go(0)
+        await delay(310)
+        let christmas = await choose(date(12, 25), expecting: .christmas)
+        check(christmas.festivalMarker == .christmas && christmas.eggs.decorationCount > 0 &&
+              christmas.eggs.sky != nil, "hats, snow and tree present")
+        capture("festival-christmas")
+        christmas.deck.go(1)
+        check(christmas.eggs.decoration == nil && christmas.festivalMarker == .christmas &&
+              christmas.eggs.sky?.layer.isHidden == false, "only hats disappear on page turn")
+        await delay(330)
+        await checkSearchAndFolder(christmas, marker: .christmas)
+        christmas.confirm(icon: NSImage(size: .init(width: 16, height: 16)), title: "QA",
+                          detail: "QA", action: "QA", destructive: false) { _ in }
+        check(christmas.confirmation != nil && christmas.eggs.sky?.layer.isHidden == true, "prompt hides effects")
+        setVisible(false)
+        check(christmas.confirmation == nil && christmas.eggs.sky?.layer.isHidden == true &&
+              christmas.festivalMarker == nil, "closing prompt cannot restore effects during fade-out")
+        setVisible(true)
+        await delay(310)
+        check(surface === christmas && christmas.eggs.sky?.layer.isHidden == false &&
+              christmas.festivalMarker == .christmas && christmas.eggs.decoration == nil,
+              "reversed close restores persistent decorations only")
+        christmas.deck.go(0)
+        await delay(310)
+        for (festival, day) in [(Festival.women, date(3, 8)), (.fools, date(4, 1)), (.children, date(6, 1)),
+                                (.mothers, date(5, 9)), (.fathers, date(6, 20))] {
+            let ui = await choose(day, expecting: festival)
+            check(ui.festivalMarker == festival && !ui.moonVisible, "\(festival.name) marker")
+        }
+        let moonDay = (1...28).map { date(3, $0) }.first { EggSchedule.isMoonNight($0) && Festival.active(at: $0) == nil }!
+        let ordinary = await choose(moonDay, expecting: nil)
+        check(ordinary.moonVisible, "ordinary moon follows the locked date")
+        ordinary.onSettings?()
+        await delay(220)
+        check(settings.visiblePages.contains(.eggDebug) && settings.page == .general,
+              "ordinary settings exposes clock only while locked")
+        settings.page = .eggDebug
+        settings.setEggTime(nil)
+        check(FestivalClock.locked(in: settings.eggDefaults) == nil, "Clear removes lock")
+        setVisible(true)
+        await delay(510)
+        surface?.onSettings?()
+        await delay(150)
+        check(settings.window?.isKeyWindow == true && !settings.visiblePages.contains(.eggDebug),
+              "Clear hides debug entry on next settings opening")
+        settings.window?.close()
+        log("Festival checks finished")
+    }
+
     func runIntegrationTests(_ icons: IconBank) {
         Task { @MainActor in
-            let profile = CommandLine.arguments.contains("--memory")
+            let mode = WindowTestMode.selected
             log("pid \(getpid()), shortcut \(shortcut), gesture registration \(gestureReady)")
             for _ in 0..<100 where catalog == nil { await delay(50) }
-            let fullScreenMenu = CommandLine.arguments.contains("--fullscreen-menu")
-            if fullScreenMenu || CommandLine.arguments.contains("--desktop-menu") {
-                do { try await verifySettingsMenu(fullScreen: fullScreenMenu) }
-                catch { check(false, "settings menu fixture failed: \(error)") }
-                NSApp.terminate(nil)
-                return
+
+            @MainActor func openPanel() async {
+                sample("before opening")
+                setVisible(true)
+                await delay(1200)
             }
-            if CommandLine.arguments.contains("--install-scan") {
+            @MainActor func closePanel(_ label: String, delayMS: UInt64 = 550) async {
+                setVisible(false)
+                await delay(delayMS)
+                check(panel == nil && surface == nil, "\(label) dismissed")
+            }
+            switch mode {
+            case .festivals:
+                await verifyFestivals()
+            case .eggs:
+                await verifyEggs()
+            case .startup:
+                preconditionFailure("Startup checks run in applicationDidFinishLaunching")
+            case .fullscreenMenu, .desktopMenu:
+                do { try await verifySettingsMenu(fullScreen: mode == .fullscreenMenu) }
+                catch { check(false, "settings menu fixture failed: \(error)") }
+            case .installScan:
                 do { try await verifyAutomaticInstall() }
                 catch { check(false, "automatic install fixture failed: \(error)") }
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--custom-apps") {
+            case .customApps:
                 do { try await verifyCustomApps() }
                 catch { check(false, "custom app fixture failed: \(error)") }
                 log("Custom app checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--settings") {
+            case .settings:
                 await verifySettings()
-                NSApp.terminate(nil)
-                return
-            }
-            sample("before opening")
-            setVisible(true)
-            await delay(1200)
-            if CommandLine.arguments.contains("--group-launch") {
+            case .groupLaunch:
+                await openPanel()
                 await verifyGroupLaunch()
-                setVisible(false)
-                await delay(550)
-                check(panel == nil && surface == nil, "group launch panel dismissed")
+                await closePanel("group launch panel")
                 log("Group launch checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--menu-cover") {
+            case .menuCover:
+                await openPanel()
                 await verifyMenuCover()
                 log("Menu cover checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--panel-refresh") {
+            case .panelRefresh:
+                await openPanel()
                 await verifyPanelRefresh()
                 await delay(3500)
                 sample("after refresh test, panel dismissed")
                 log("Panel refresh checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--layout-recovery") {
+            case .recovery:
+                await openPanel()
                 await verifyRecovery()
-                setVisible(false)
-                await delay(550)
-                check(panel == nil && surface == nil, "recovery dismissed")
+                await closePanel("recovery")
                 log("Recovery checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--prompts") {
+            case .prompts:
+                await openPanel()
                 await verifyPrompts()
-                setVisible(false)
-                await delay(550)
-                check(panel == nil && surface == nil, "prompt panel dismissed")
+                await closePanel("prompt panel")
                 log("Prompt checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--hidden-apps") {
+            case .hiddenApps:
+                await openPanel()
                 await verifyHiddenApps()
-                setVisible(false)
-                await delay(550)
-                check(panel == nil && surface == nil, "hidden app checks dismissed")
+                await closePanel("hidden app checks")
                 log("Hidden app checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--app-actions") {
+            case .appActions:
+                await openPanel()
                 await verifyAppActions()
-                setVisible(false)
-                await delay(650)
-                check(panel == nil && surface == nil, "app actions panel dismissed")
+                await closePanel("app action checks", delayMS: 650)
                 log("App action checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--folders") || CommandLine.arguments.contains("--folder-motion") {
+            case .dockPaging:
+                await openPanel()
+                await verifyDockPaging()
+                await closePanel("Dock paging")
+                log("Dock paging checks finished")
+            case .folders, .folderMotion:
+                await openPanel()
                 await verifyFolders()
-                setVisible(false)
-                await delay(650)
-                check(panel == nil && surface == nil, "folder panel and launcher dismissed")
+                await closePanel("folder panel and launcher", delayMS: 650)
                 log("Folder checks finished")
-                NSApp.terminate(nil)
-                return
-            }
-            if CommandLine.arguments.contains("--paging") {
+            case .gestures:
+                await openPanel()
+                await verifyDeck(gesturesOnly: true)
+                await closePanel("gesture checks")
+                log("Gesture checks finished")
+            case .paging:
+                await openPanel()
                 if let deck = surface?.deck {
                     await PagingBenchmark().run(on: deck)
                     verifyBitmaps("icons after swiping")
@@ -3605,37 +4057,46 @@ extension AppDelegate {
                 setVisible(false)
                 await delay(5000)
                 sample("after paging, 5s hidden")
-                NSApp.terminate(nil)
-                return
-            }
-            let lifetime = PanelLifetime(self)
-            await verifyDeck()
-            await delay(600)
-            check(panel == nil && surface == nil, "Escape dismissed")
-            sample("after dismissal")
-            if profile {
-                await profileHidden(seconds: 5)
-                log(lifetime.report)
-            }
-            let start = CACurrentMediaTime()
-            toggle()
-            if profile { await waitForFirstPage(from: start) }
-            await delay(650)
-            check(panel?.isKeyWindow == true && surface?.deck.page == 0, "reopened, page restored")
-            verifyBitmaps("reopened icons")
-            setVisible(false)
-            await delay(50)
-            setVisible(true)
-            await delay(250)
-            check(panel?.alphaValue == 1 && panel?.isKeyWindow == true, "reversed close")
-            await verifyLaunch()
-            await delay(550)
-            sample("after reopening and dismissal")
-            if CommandLine.arguments.contains("--stress") {
+            case .stress:
+                check(catalog?.isEmpty == false, "app list available for stress test")
                 await exerciseGrid(icons)
+            case .idle, .memory:
+                await openPanel()
+                check(surface != nil && panel != nil, "profile panel opened")
+                let lifetime = PanelLifetime(self)
+                sample("first grid")
+                await closePanel("profile panel")
+                sample("after dismissal")
+                if mode == .memory {
+                    await profileHidden(seconds: 5)
+                    log(lifetime.report)
+                    let start = CACurrentMediaTime()
+                    toggle()
+                    await waitForFirstPage(from: start)
+                    await closePanel("reopened panel")
+                    sample("after reopening and dismissal")
+                }
+                await profileHidden(seconds: 30)
+            case .all:
+                await openPanel()
+                await verifyDeck()
+                await delay(600)
+                check(panel == nil && surface == nil, "Escape dismissed")
+                sample("after dismissal")
+                toggle()
+                await delay(650)
+                check(panel?.isKeyWindow == true && surface?.deck.page == 0, "reopened, page restored")
+                verifyBitmaps("reopened icons")
+                setVisible(false)
+                await delay(50)
+                setVisible(true)
+                await delay(250)
+                check(panel?.alphaValue == 1 && panel?.isKeyWindow == true, "reversed close")
+                await verifyLaunch()
+                await delay(550)
+                sample("after reopening and dismissal")
+                log("Integration checks finished")
             }
-            if profile || CommandLine.arguments.contains("--idle") { await profileHidden(seconds: 30) }
-            log("Integration checks finished")
             NSApp.terminate(nil)
         }
     }

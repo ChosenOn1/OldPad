@@ -3,7 +3,7 @@ import SwiftUI
 /// A native illustration, not a screenshot of the user's System Settings.
 /// Neither the highlighted switch nor the tabs can change system preferences.
 struct GestureGuide: View {
-    let detection: GestureDetection
+    let spreadEnabled: Bool
     let openSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private final class PreviewState: ObservableObject {
@@ -11,10 +11,7 @@ struct GestureGuide: View {
         @Published var replay = 0
     }
     @StateObject private var preview = PreviewState()
-    private let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-
-    private var target: String { major >= 26 ? "App" : "启动台" }
-    private var hasSeparateSwitch: Bool { major != 26 || detection.pinch != nil }
+    private let target = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? "App" : "启动台"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -25,7 +22,7 @@ struct GestureGuide: View {
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 Text("更多手势").fontWeight(.semibold)
                 Spacer()
-                if hasSeparateSwitch && !reduceMotion {
+                if !reduceMotion {
                     Button { preview.replay += 1 } label: {
                         Label("重播示意", systemImage: "arrow.counterclockwise")
                     }.buttonStyle(.link).font(.caption)
@@ -42,21 +39,19 @@ struct GestureGuide: View {
                                         in: RoundedRectangle(cornerRadius: 5))
                     }
                 }.padding(2).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6)).padding(.horizontal, 14)
-                if hasSeparateSwitch {
-                    row(target, action: "捏拢拇指和其他三指", highlight: true, on: preview.active)
-                }
-                row("显示桌面", action: "张开拇指和其他三指", highlight: false, on: detection.spread == true)
+                row(target, action: "捏拢拇指和其他三指", highlight: true, on: preview.active)
+                row("显示桌面", action: "张开拇指和其他三指", highlight: false, on: spreadEnabled)
             }
             .padding(10)
             .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
             .allowsHitTesting(false).accessibilityHidden(true)
             .task(id: preview.replay) {
-                guard hasSeparateSwitch, !reduceMotion else { preview.active = false; return }
+                guard !reduceMotion else { preview.active = false; return }
                 preview.active = true
                 do { try await Task.sleep(for: .milliseconds(1050)) } catch { return }
                 withAnimation(.easeInOut(duration: 0.27)) { preview.active = false }
             }
-            Text(instructions)
+            Text("关闭「\(target)」下的「捏拢拇指和其他三指」，保留「显示桌面」原有设置。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -65,14 +60,6 @@ struct GestureGuide: View {
                 }.buttonStyle(.borderedProminent).controlSize(.regular)
             }
         }
-    }
-
-    private var instructions: String {
-        guard hasSeparateSwitch else {
-            return "如果这里只有「显示桌面」，可保留原设置，关闭 OldPad 的四指捏合，改用五指捏合或快捷键。"
-        }
-        return "关闭「\(target)」下的「捏拢拇指和其他三指」，保留「显示桌面」原有设置。"
-            + (major >= 26 && detection.pinch == nil ? "若没有单独开关，可关闭 OldPad 的四指捏合，改用五指捏合或快捷键。" : "")
     }
 
     private func row(_ title: String, action: String, highlight: Bool, on: Bool) -> some View {
