@@ -1,6 +1,6 @@
 # OldPad 构建和测试
 
-[项目首页](../README.md) · [使用指南](Usage.md) · [隐私与权限](Privacy.md)
+[中文首页](../README.zh-CN.md) · [English](../README.md) · [使用指南](Usage.md) · [隐私与权限](Privacy.md)
 
 ## 构建
 

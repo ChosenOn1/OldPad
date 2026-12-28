@@ -1,6 +1,6 @@
 # OldPad 使用指南
 
-[项目首页](../README.md) · [构建和测试](Development.md) · [隐私与权限](Privacy.md)
+[中文首页](../README.zh-CN.md) · [English](../README.md) · [构建和测试](Development.md) · [隐私与权限](Privacy.md)
 
 ## 安装与启动
 

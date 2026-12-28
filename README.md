@@ -1,49 +1,61 @@
-# OldPad
+# OldPad — A Launchpad alternative for macOS
 
-OldPad 是一个为 Apple 芯片 Mac 设计的全屏应用启动台。默认按 **⌥ 空格** 即可在鼠标所在的屏幕上打开，也可在触控板上用四指或五指捏合打开。输入应用名、拼音或首字母搜索，按回车启动。可在设置中开启登录时后台启动和[自定义快捷键](Docs/Usage.md#自定义快捷键)。
+**English** · [简体中文](README.zh-CN.md) · [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) · [Build from source](#build-from-source)
 
-![OldPad 主网格，右上方的大分组可直接启动九个应用](Docs/OldPad.jpg)
+OldPad is a free, open-source Mac app launcher built with Swift and AppKit. It brings the classic Launchpad experience to **macOS Tahoe (macOS 26)**. Pinch with four fingers to open a full-screen grid, swipe between pages and drag apps into folders.
 
-*界面预览使用模拟应用和内置渐变背景。*
+**Apple silicon · macOS 14 or later · Interface mainly in Simplified Chinese**
 
-## 安装与首次打开
+![OldPad opens the Daily folder, returns to the app grid and finds Calendar by typing cal](Docs/OldPad-demo-en.webp)
 
-支持运行 macOS 14 或更高版本的 Apple 芯片 Mac。从 [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) 下载对应版本的 `.dmg`，双击打开，将 OldPad 拖入「应用程序」文件夹，再从那里打开。尚无安装包时，可以[从源码运行](#从源码运行)。
+*In this demo with sample apps, typing `cal` finds Calendar inside the Daily folder.* [Static preview](Docs/OldPad.jpg)
 
-OldPad 永久免费、完全开源，尚未经过 Apple 公证。等作者攒够会费就安排上！
+## Try OldPad
 
-**如果 macOS 提示无法验证开发者，请先确认安装包来自 OldPad 官方，再前往「系统设置」中的「隐私与安全性」，点击「仍要打开」。**
+1. Get the `.dmg` from [Releases](https://github.com/ChosenOn1/OldPad/releases). If no package is listed yet, [build from source](#build-from-source).
+2. Open the disk image, drag OldPad into **Applications**, then open it from there.
+3. Press **Option + Space** to toggle the launcher on the display under your pointer. Type an app name and press **Return** to launch it.
 
-如果系统明确提示有恶意软件或文件已损坏，请停止安装。详见[首次打开说明](Docs/Usage.md#安装与启动)。
+OldPad uses an ad hoc signature and hasn’t been notarized by Apple. If macOS can’t verify the developer, check the download source and follow [Apple’s instructions for opening apps safely](https://support.apple.com/en-us/102445). Stop if macOS reports malware or a damaged app.
 
-## 整理应用
+## Find and organize apps
 
-- **固定分页**　每页 5 行 × 7 列，切换显示器时调整图标大小和间距。移动或隐藏图标后，只在当前页补位。
-- **大分组**　把一个应用拖到另一个应用上，再右击分组选择「改为大分组」。大分组占 2 × 2 格，最多显示 9 个应用，点击图标即可启动。
-- **分组一键启动**　右击分组选择「全部启动」。OldPad 会跳过已运行的应用，实际要启动 5 个或更多应用时先请你确认。
-- **跨页拖放**　拖到页码圆点上停留 0.3 秒，缩略图会在上方展开。可以在目标页缩略图上松手，也可以继续悬停，切到该页再选位置。
-- **搜索定位**　右击搜索结果，选择「在启动台中定位」。OldPad 会回到应用所在的页面并高亮它，包括分组里的应用。
+| What you want to do | How it works |
+| --- | --- |
+| Browse by page | Swipe left or right with two fingers. Each page has 5 rows and 7 columns. Moving or hiding an app only closes the gap on that page. |
+| Search in Chinese | For an app named 日历 (Calendar), type `日历`, `rili` or the Pinyin initials `rl`. Press **Esc** to return to your page. |
+| Find an icon in a folder | Right-click a search result and choose **在启动台中定位**. OldPad takes you to the icon and highlights it. |
+| Move an app to another page | Hold the icon briefly, then drag it over the page dots. Drop it on a page preview or wait for the page to open and choose a spot. |
+| Launch apps directly from a folder | Drag one app onto another. Right-click the folder and choose **改为大分组** to show up to nine clickable icons in a 2 × 2 space. |
+| Start a whole workspace | Right-click a folder and choose **全部启动**. OldPad skips running apps and asks before starting five or more. |
 
-## 从源码运行
+## Trackpad gestures and shortcuts
 
-需要 Apple 芯片 Mac、macOS 14 或更高版本，以及包含 macOS SDK 的 Xcode。首次构建需要联网，Xcode 会通过 Swift Package Manager 获取锁定版本的 [Sparkle](https://github.com/sparkle-project/Sparkle)。在项目根目录执行以下命令。
+Pinch with **four or five fingers** to open OldPad and spread them to close it. Press **⌘ ,** to open Settings. Under **快捷键与手势**, you can change the shortcut or turn each gesture on or off. To start OldPad in the background at login, enable **登录时启动** under **通用**.
+
+### Why does pinching open two launchers?
+
+OldPad runs as a separate Launchpad replacement and leaves system gestures unchanged. If a pinch opens both launchers, turn off four-finger pinch in OldPad and use five fingers instead. You can also [change the system gesture](Docs/Usage.md#四指捏合冲突). Pinch detection uses a private macOS interface and may change with system updates.
+
+## Privacy and updates
+
+Search, layout and gesture recognition stay on your Mac. OldPad has no built-in analytics. It checks GitHub daily for updates via Sparkle and may request network time around seasonal events. Automatic updates download in the background and install when you quit. Turning off **自动更新** under **通用** keeps daily checks enabled.
+
+Hiding an app keeps it searchable. **卸载…** asks Finder to move the app to the Trash.
+
+## Build from source
+
+On an Apple silicon Mac with Xcode installed, run these commands from the repository root. The first build uses Swift Package Manager to fetch the pinned version of Sparkle.
 
 ```sh
 ./build.sh
 open outputs/OldPad.app
 ```
 
-脚本会更新 `outputs/OldPad.app`。如果已有实例在运行，请先在启动台点搜索框右侧的「…」，选择「退出 OldPad」。也可以打开 [OldPad.xcodeproj](OldPad.xcodeproj)，运行 OldPad 方案。
+The script updates `outputs/OldPad.app`. If OldPad is already running, choose **… → 退出 OldPad** beside the search field before opening the new build. You can also open [OldPad.xcodeproj](OldPad.xcodeproj) in Xcode.
 
-## 使用前须知
+## Documentation and license
 
-- 本地构建采用临时签名。OldPad 每天在后台[检查更新](Docs/Usage.md#检查更新)，默认自动下载并在退出时安装。在「设置 → 通用」关闭「自动更新」后，仍会每天检查。
-- OldPad 运行时默认在程序坞显示图标，菜单栏图标默认关闭。可在「设置 → 通用」分别调整[图标显示](Docs/Usage.md#程序坞与菜单栏)。
-- 四指和五指捏合默认开启，使用 macOS 非公开接口，兼容性可能随系统更新变化。在启动台按 **⌘ ,** 打开设置，可单独启用或关闭任一手势，也可以查看[四指捏合冲突指引](Docs/Usage.md#四指捏合冲突)。
-- 「隐藏应用」只改变启动台里的显示，仍可通过搜索找到。**「卸载…」会请求访达将应用包移到废纸篓。**
+**Guides in Chinese** · [User guide](Docs/Usage.md) · [Privacy and permissions](Docs/Privacy.md) · [Development](Docs/Development.md) · [Changelog](CHANGELOG.md)
 
-[使用指南](Docs/Usage.md) · [隐私与权限](Docs/Privacy.md) · [构建和测试](Docs/Development.md) · [版本记录](CHANGELOG.md)
-
-## 许可证
-
-OldPad 源码采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。更新组件使用 [Sparkle 及其随附许可](Resources/Sparkle-LICENSE.txt)。
+OldPad is licensed under [GPL-3.0-only](LICENSE). [Sparkle license](Resources/Sparkle-LICENSE.txt) · [Report an issue](https://github.com/ChosenOn1/OldPad/issues)

@@ -1,6 +1,6 @@
 # OldPad 隐私与权限
 
-[项目首页](../README.md) · [使用指南](Usage.md)
+[中文首页](../README.zh-CN.md) · [English](../README.md) · [使用指南](Usage.md)
 
 OldPad 在 Mac 上完成应用检索、图标排列和手势识别。无需注册账号，没有内置统计或云同步。以下说明仅涉及 OldPad 本身，不涵盖你从中打开的其他应用。
 
