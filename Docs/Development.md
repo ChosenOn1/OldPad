@@ -4,7 +4,7 @@
 
 ## 构建
 
-在安装完整 Xcode 的 Apple 芯片 Mac 上，从项目根目录运行命令。部署目标为 macOS 14，构建脚本使用 Swift 5 语言模式和 arm64 架构。首次构建通过 Swift Package Manager 获取锁定的 Sparkle 版本。打包及发布流程见[更新包与发布](Releases.md)。
+在 Apple 芯片 Mac 上安装 Xcode 26 或更高版本（含 macOS 26 或更高版本的 SDK），从项目根目录运行命令。部署目标为 macOS 14，构建脚本使用 Swift 5 语言模式和 arm64 架构。首次构建通过 Swift Package Manager 获取锁定的 Sparkle 版本。打包及发布流程见[更新包与发布](Releases.md)。
 
 ```sh
 ./build.sh

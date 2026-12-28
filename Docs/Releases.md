@@ -38,14 +38,14 @@ Sparkle 对清单和 ZIP 的签名与 Apple 代码签名分别验证。当前工
 ## 本地打包
 
 1. 递增 [工程](../OldPad.xcodeproj/project.pbxproj) 与 Info.plist 中的构建号，同步版本号。每个稳定版使用独立版本标签。
-2. 在 [CHANGELOG.md](../CHANGELOG.md) 中按 `## 0.1.1（构建 12）` 格式填写本次更新说明。脚本会将该段以纯文本嵌入更新清单。
+2. 在 [CHANGELOG.md](../CHANGELOG.md) 中按 `## 0.1.1（构建 13）` 格式填写本次更新说明。每次对外发布只保留一条记录，内部测试构建不单独列出。脚本会将该段以纯文本嵌入更新清单。
 3. 从准备发布的干净提交重新构建，按 [构建和测试](Development.md) 验证本次变更。脚本会核对版本和签名，但无法单凭版本号判断二进制的来源。
 
 ```sh
 python3 Tools/release.py package --app outputs/OldPad.app
 ```
 
-默认命令 `python3 Tools/release.py` 等价于上述操作。它在 `.build/Releases/v0.1.1/` 下生成三个附件。Sparkle 的 [generate_appcast](https://sparkle-project.org/documentation/publishing/) 负责更新清单 `appcast.xml` 和升级包 `OldPad-0.1.1-12.zip` 的签名，脚本复验后再制作供手动安装的 `OldPad-0.1.1-12.dmg`。自动更新仅使用 ZIP。另存的 `package.json` 记录本地提交及附件摘要，只供脚本比对。修改已签名文件会使验证失败。工作区有未提交改动时生成的包只供本地检查。
+默认命令 `python3 Tools/release.py` 等价于上述操作。它在 `.build/Releases/v0.1.1/` 下生成三个附件。Sparkle 的 [generate_appcast](https://sparkle-project.org/documentation/publishing/) 负责更新清单 `appcast.xml` 和升级包 `OldPad-0.1.1-13.zip` 的签名，脚本复验后再制作供手动安装的 `OldPad-0.1.1-13.dmg`。自动更新仅使用 ZIP。另存的 `package.json` 记录本地提交及附件摘要，只供脚本比对。修改已签名文件会使验证失败。工作区有未提交改动时生成的包只供本地检查。
 
 ## 隔离升级
 

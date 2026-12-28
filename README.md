@@ -14,7 +14,7 @@ OldPad is a free, open-source Mac app launcher built with Swift and AppKit. It b
 
 ## Try OldPad
 
-1. Get the `.dmg` from [Releases](https://github.com/ChosenOn1/OldPad/releases). If no package is listed yet, [build from source](#build-from-source).
+1. Download the `.dmg` file under **Assets** on [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases). OldPad uses the `.zip` and `appcast.xml` files for automatic updates.
 2. Open the disk image, drag OldPad into **Applications**, then open it from there.
 3. By default, **double-tap the left or right Option (⌥) key** to open or close OldPad on the display under your pointer. Type an app name and press **Return** to launch it.
 
@@ -49,7 +49,7 @@ Hiding an app keeps it searchable. **卸载…** asks Finder to move the app to 
 
 ## Build from source
 
-On an Apple silicon Mac with Xcode installed, run these commands from the repository root. The first build uses Swift Package Manager to fetch the pinned version of Sparkle.
+To build from source, use an Apple silicon Mac with Xcode 26 or later and the macOS 26 SDK or later. Run these commands from the repository root. The first build uses Swift Package Manager to fetch the pinned version of Sparkle.
 
 ```sh
 ./build.sh

@@ -12,7 +12,7 @@ OldPad 是用 Swift 和 AppKit 开发的原生 Mac 应用启动器，永久免�
 
 ## 安装与首次打开
 
-1. 从 [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) 下载 `.dmg`。如果还没有安装包，可以[从源码运行](#从源码运行)。
+1. 从 [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) 的 **Assets** 中下载 `.dmg`。首次安装只需要这个文件，`.zip` 和 `appcast.xml` 供 OldPad 自动更新使用。
 2. 双击打开磁盘映像，把 OldPad 拖入「应用程序」文件夹，再从那里打开。
 3. 默认 **双击同一侧的 Option（⌥）键** 即可在指针所在的屏幕上打开或收起启动台。输入应用名，按回车启动。
 
@@ -47,7 +47,7 @@ OldPad 是独立的启动台，保留 macOS 原有的手势和快捷键设置。
 
 ## 从源码运行
 
-需要 Apple 芯片 Mac、macOS 14 或更高版本，以及包含 macOS SDK 的 Xcode。首次构建需要联网，Swift Package Manager 会获取锁定版本的 Sparkle。在项目根目录执行以下命令。
+从源码构建需要 Apple 芯片 Mac、Xcode 26 或更高版本，以及 macOS 26 或更高版本的 SDK。首次构建需要联网，Swift Package Manager 会获取锁定版本的 Sparkle。在项目根目录执行以下命令。
 
 ```sh
 ./build.sh
