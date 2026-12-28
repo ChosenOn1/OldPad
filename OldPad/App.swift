@@ -165,12 +165,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        settings.hotKey.cancelTap()
         // Nonactivating panels track their own key status independently of the app.
         guard panel?.opensWithoutActivation != true else { return }
         closeOnFocusLoss()
     }
 
     @objc private func activeSpaceChanged(_ notification: Notification) {
+        settings.hotKey.cancelTap()
         dismissIfOffSpace()
     }
 
@@ -286,11 +288,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             status?.button?.toolTip = statusTip
         }
+        settings.hotKey.onDoubleOption = { [weak self] in
+            guard let self, !inMenu else { return }
+            toggle()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resetOptionTap),
+            name: NSWorkspace.willSleepNotification, object: nil)
         settings.hotKey.start(handlerAvailable: result == noErr)
     }
 
+    @objc private func resetOptionTap() { settings.hotKey.cancelTap() }
+
     func handleHotKey(_ id: UInt32) {
-        guard settings.hotKey.active?.id == id else { return }
+        guard case .chord(let chord) = settings.hotKey.active, chord.id == id else { return }
         // The current combination goes through Carbon instead of the field recorder.
         if settings.hotKey.recording { settings.hotKey.cancel() }
         else { toggle() }

@@ -16,7 +16,7 @@ OldPad is a free, open-source Mac app launcher built with Swift and AppKit. It b
 
 1. Get the `.dmg` from [Releases](https://github.com/ChosenOn1/OldPad/releases). If no package is listed yet, [build from source](#build-from-source).
 2. Open the disk image, drag OldPad into **Applications**, then open it from there.
-3. Press **Option + Space** to toggle the launcher on the display under your pointer. Type an app name and press **Return** to launch it.
+3. By default, **double-tap the left or right Option (⌥) key** to open or close OldPad on the display under your pointer. Type an app name and press **Return** to launch it.
 
 OldPad uses an ad hoc signature and hasn’t been notarized by Apple. If macOS can’t verify the developer, check the download source and follow [Apple’s instructions for opening apps safely](https://support.apple.com/en-us/102445). Stop if macOS reports malware or a damaged app.
 
@@ -34,6 +34,8 @@ OldPad uses an ad hoc signature and hasn’t been notarized by Apple. If macOS c
 ## Trackpad gestures and shortcuts
 
 Pinch with **four or five fingers** to open OldPad and spread them to close it. Press **⌘ ,** to open Settings. Under **快捷键与手势**, you can change the shortcut or turn each gesture on or off. To start OldPad in the background at login, enable **登录时启动** under **通用**.
+
+If another app also responds to a double tap, record a custom shortcut in **快捷键与手势**. It replaces the double tap. Choose **恢复默认** to switch back.
 
 ### Why does pinching open two launchers?
 

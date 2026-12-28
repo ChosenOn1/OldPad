@@ -4,8 +4,8 @@ import SwiftUI
 /// Store the physical key and the Carbon modifier bits used for registration.
 /// The low byte is free in all four supported modifier masks.
 struct LauncherChord: Equatable {
-    static let primary = LauncherChord(code: kVK_Space, modifiers: optionKey)!
-    static let secondary = LauncherChord(code: kVK_Space, modifiers: controlKey | optionKey)!
+    static let fallback = LauncherChord(code: kVK_Space, modifiers: optionKey)!
+    static let alternate = LauncherChord(code: kVK_Space, modifiers: controlKey | optionKey)!
     static let mask = cmdKey | optionKey | controlKey | shiftKey
     let code: Int
     let modifiers: Int
@@ -76,25 +76,143 @@ struct LauncherChord: Equatable {
     }
 }
 
+/// One short press and release on each tap. The second release commits the gesture.
+struct OptionDoubleTap {
+    private enum Phase {
+        case idle, blocked
+        case held(side: Int, since: TimeInterval, activity: UInt32, second: Bool)
+        case waiting(side: Int, released: TimeInterval, activity: UInt32)
+    }
+    private var phase = Phase.idle
+    private var quietUntil: TimeInterval = 0
+
+    mutating func update(code: Int, flags: NSEvent.ModifierFlags, time: TimeInterval,
+                         activity: UInt32, mouseDown: Bool = false) -> Bool {
+        let down = flags.contains(.option)
+        guard code == kVK_Option || code == kVK_RightOption,
+              flags.isDisjoint(with: [.shift, .command, .control, .function]),
+              !mouseDown, time >= quietUntil else {
+            phase = down ? .blocked : .idle
+            return false
+        }
+        if down {
+            let second: Bool
+            switch phase {
+            case .blocked, .held:
+                // Left and right Option can overlap while the aggregate flag stays on.
+                phase = .blocked
+                return false
+            case .waiting(let side, let released, let start):
+                second = code == side && time > released && time <= released + 0.30 && activity == start
+            case .idle:
+                second = false
+            }
+            phase = .held(side: code, since: time, activity: activity, second: second)
+            return false
+        }
+        let previous = phase
+        phase = .idle
+        guard case .held(let side, let since, let start, let second) = previous,
+              code == side, time > since, time <= since + 0.22, activity == start else { return false }
+        guard second else {
+            phase = .waiting(side: code, released: time, activity: activity)
+            return false
+        }
+        quietUntil = time + 0.30
+        return true
+    }
+}
+
 @MainActor
 final class LauncherHotKey: ObservableObject {
+    enum Shortcut: Equatable {
+        case doubleOption
+        case chord(LauncherChord)
+
+        var label: String {
+            switch self {
+            case .doubleOption: return "双击 ⌥ Option"
+            case .chord(let chord): return chord.label
+            }
+        }
+    }
     typealias Register = (LauncherChord) -> (() -> Void)?
+    typealias Observe = (@escaping (NSEvent) -> Void) -> (() -> Void)?
     nonisolated static let signature: OSType = 0x4F506164
     private static let preference = "OldPad.LauncherHotKey"
     private let defaults: UserDefaults
     private let register: Register
+    private let observe: Observe
     private var releaseKey: (() -> Void)?
-    @Published private(set) var active: LauncherChord?
+    private var taps = OptionDoubleTap()
+    private var revision = 0
+    @Published private(set) var active: Shortcut?
     @Published private(set) var available = true
     @Published private(set) var recording = false
     @Published private var bindingNotice: String?
     @Published private var recordingError: String?
     var message: String? { recording ? recordingError : bindingNotice }
     var didChange: (() -> Void)?
+    var onDoubleOption: (() -> Void)?
 
-    init(defaults: UserDefaults, register: Register? = nil) {
+    init(defaults: UserDefaults, observe: Observe? = nil, register: Register? = nil) {
         self.defaults = defaults
+        self.observe = observe ?? Self.observeModifiers
         self.register = register ?? Self.bind
+    }
+
+    private static func observeModifiers(_ receive: @escaping (NSEvent) -> Void) -> (() -> Void)? {
+        // AppKit sends our own events only to the local monitor. Observe no text or
+        // regular key events outside OldPad, and always return local events intact.
+        guard let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: receive)
+        else { return nil }
+        guard let local = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown,
+            .rightMouseDown, .otherMouseDown, .scrollWheel], handler: { event in
+            receive(event)
+            return event
+        }) else {
+            NSEvent.removeMonitor(global)
+            return nil
+        }
+        return { NSEvent.removeMonitor(global); NSEvent.removeMonitor(local) }
+    }
+
+    // A change in any counter invalidates a tap. No per-key state, mouse position
+    // or key contents are needed. Read only at Option transitions and once at commit.
+    private static func activity() -> UInt32 {
+        func count(_ type: CGEventType) -> UInt32 {
+            CGEventSource.counterForEventType(.combinedSessionState, eventType: type)
+        }
+        return count(.keyDown) &+ count(.keyUp) &+ count(.leftMouseDown) &+ count(.rightMouseDown)
+            &+ count(.otherMouseDown) &+ count(.scrollWheel)
+    }
+
+    func cancelTap() {
+        revision &+= 1
+        taps = OptionDoubleTap()
+    }
+
+    private func observeOption(_ event: NSEvent) {
+        guard active == .doubleOption else { return }
+        // A backed-up main queue can otherwise replay old presses with one
+        // current activity count, making earlier combinations look like taps.
+        guard event.type == .flagsChanged,
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 0.15 else { cancelTap(); return }
+        let code = Int(event.keyCode)
+        let isOption = code == kVK_Option || code == kVK_RightOption
+        if !isOption { revision &+= 1 }
+        let activity = isOption ? Self.activity() : 0
+        guard taps.update(code: code, flags: event.modifierFlags, time: event.timestamp,
+                          activity: activity, mouseDown: NSEvent.pressedMouseButtons != 0) else { return }
+        // A combo's key counter can arrive just after its modifier release.
+        let current = revision, released = event.timestamp
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
+            guard let self, revision == current, active == .doubleOption,
+                  ProcessInfo.processInfo.systemUptime - released < 0.25,
+                  NSEvent.modifierFlags.isDisjoint(with: [.control, .command, .shift, .function]),
+                  Self.activity() == activity, NSEvent.pressedMouseButtons == 0 else { return }
+            if recording { cancel() } else { onDoubleOption?() }
+        }
     }
 
     private static func bind(_ chord: LauncherChord) -> (() -> Void)? {
@@ -116,13 +234,9 @@ final class LauncherHotKey: ObservableObject {
 
     func start(handlerAvailable: Bool = true) {
         available = handlerAvailable
-        guard available else {
-            bindingNotice = "无法监听快捷键，请重新启动 OldPad。"
-            return
-        }
         let raw = defaults.integer(forKey: Self.preference)
         let preferred = LauncherChord(code: raw & 255, modifiers: raw & ~255)
-        if let preferred, replace(with: preferred) { return }
+        if let preferred, replace(with: .chord(preferred)) { return }
         // A temporary conflict at login must not overwrite the saved choice.
         useDefault()
         if let preferred {
@@ -132,47 +246,60 @@ final class LauncherHotKey: ObservableObject {
 
     func stop() {
         recording = false
+        cancelTap()
         releaseKey?()
         releaseKey = nil
         active = nil
     }
 
     @discardableResult
-    private func replace(with chord: LauncherChord) -> Bool {
-        if chord == active { return true }
+    private func replace(with shortcut: Shortcut) -> Bool {
+        if shortcut == active { return true }
         // Register first so failure cannot leave the launcher without its original binding.
-        guard let release = register(chord) else { return false }
+        let release: (() -> Void)?
+        switch shortcut {
+        case .doubleOption:
+            release = observe { [weak self] event in self?.observeOption(event) }
+        case .chord(let chord):
+            guard available else { return false }
+            release = register(chord)
+        }
+        guard let release else { return false }
+        cancelTap()
         releaseKey?()
         releaseKey = release
-        active = chord
+        active = shortcut
         didChange?()
         return true
     }
 
-    private func useDefault() {
-        if replace(with: .primary) {
+    @discardableResult
+    private func useDefault() -> Bool {
+        if replace(with: .doubleOption) {
             bindingNotice = nil
-        } else if replace(with: .secondary) {
-            bindingNotice = "⌥ 空格不可用，已改用 ⌃⌥ 空格。"
+        } else if replace(with: .chord(.fallback)) || replace(with: .chord(.alternate)) {
+            bindingNotice = "无法监听双击 Option，暂用 \(active?.label ?? "")。"
         } else {
-            bindingNotice = "默认快捷键不可用，请录制其他组合。"
+            bindingNotice = available ? "默认快捷键不可用，请录制其他组合。" : "无法监听快捷键，请重新启动 OldPad。"
+            return false
         }
+        return true
     }
 
     func reset() {
-        guard available else { return }
-        recording = false
-        useDefault()
-        if active == .primary || active == .secondary { defaults.removeObject(forKey: Self.preference) }
+        cancel()
+        if useDefault() { defaults.removeObject(forKey: Self.preference) }
     }
 
     func begin() {
         guard available else { return }
+        cancelTap()
         recordingError = nil
         recording = true
     }
 
     func cancel() {
+        cancelTap()
         guard recording else { return }
         recording = false
     }
@@ -185,7 +312,7 @@ final class LauncherHotKey: ObservableObject {
             recordingError = "这个按键不能单独使用或已保留，请换一个组合。"
             return true
         }
-        guard replace(with: chord) else {
+        guard replace(with: .chord(chord)) else {
             recordingError = "\(chord.label) 已被占用或无法注册，请换一个组合。"
             return true
         }

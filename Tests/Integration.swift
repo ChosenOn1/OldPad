@@ -3402,6 +3402,7 @@ extension AppDelegate {
         check(!settings.showGuide && !settings.needsBanner, "resolving pinch collapses guide even when spread remains on")
         let hotKey = settings.hotKey
         let previous = hotKey.active
+        check(previous == .doubleOption, "double Option is the default launcher shortcut")
         func input(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
@@ -3415,14 +3416,17 @@ extension AppDelegate {
         check(!hotKey.recording && hotKey.active == previous && window.isKeyWindow, "Esc only cancels recording")
         hotKey.begin()
         input(40, [.control, .option, .shift, .command])
-        check(!hotKey.recording && hotKey.active?.code == 40, "record and register a custom key")
-        if let previous { handleHotKey(previous.id) }
+        guard case .chord(let custom) = hotKey.active else { check(false, "register a custom key"); return }
+        check(!hotKey.recording && custom.code == 40, "record and register a custom key")
+        handleHotKey(LauncherChord.fallback.id)
         check(window.isKeyWindow && panel == nil, "ignore a retired hotkey event")
         hotKey.begin()
-        if let current = hotKey.active { handleHotKey(current.id) }
+        handleHotKey(custom.id)
         check(!hotKey.recording && panel == nil, "the active hotkey cancels recording without opening the panel")
         hotKey.reset()
-        check(hotKey.active == previous || previous == nil, "reset restores the available default")
+        check(hotKey.active == .doubleOption, "reset restores double Option")
+        handleHotKey(custom.id)
+        check(panel == nil, "the previous combination is inactive after reset")
         hotKey.begin()
         settings.page = .general
         check(!hotKey.recording, "leaving the page cancels recording")
