@@ -796,6 +796,15 @@ private struct SettingsContent: View {
     @ViewBuilder private var support: some View {
         group("意见反馈") {
             GitHubRow(title: "提交反馈", path: "/issues")
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                Text("联系方式").frame(minHeight: 44)
+                Spacer(minLength: 12)
+                VStack(alignment: .trailing, spacing: 0) {
+                    ContactRow(name: "邮箱", symbol: "envelope", value: "shuai9747@gmail.com")
+                    ContactRow(name: "QQ群号", symbol: "person.2", value: "462356327")
+                }
+            }
         }
         group("支持作者") {
             GitHubRow(title: "为项目加星", path: "")
@@ -899,6 +908,58 @@ private struct CustomSourceRow: View {
             .help("仅从自定义应用中移除，保留磁盘上的文件。")
         }
         .padding(.vertical, 8)
+    }
+}
+
+private struct ContactRow: View {
+    let name: String
+    let symbol: String
+    let value: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var feedback: (id: UUID, copied: Bool)?
+    @State private var pulse = 0
+
+    var body: some View {
+        let canScale = !reduceMotion && feedback?.copied == true
+        let failure = "复制失败，请手动选中复制"
+        let status = feedback.map { $0.copied ? "已复制" : failure }
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+                .accessibilityLabel(name)
+            Text(verbatim: value).textSelection(.enabled)
+            Button {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let copied = pasteboard.setString(value, forType: .string)
+                feedback = (UUID(), copied)
+                if copied && !reduceMotion { pulse += 1 }
+            } label: {
+                Image(systemName: feedback?.copied == false ? "exclamationmark.triangle" : "doc.on.doc")
+                    .foregroundStyle(feedback?.copied == true ? Color.orange : Color.secondary)
+                    .keyframeAnimator(initialValue: CGFloat(1), trigger: pulse) { icon, scale in
+                        icon.scaleEffect(canScale ? scale : 1)
+                    } keyframes: { _ in
+                        CubicKeyframe(1.15, duration: 0.09, endVelocity: 0)
+                        CubicKeyframe(0.98, duration: 0.13, endVelocity: 0)
+                        CubicKeyframe(1, duration: 0.08)
+                    }
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("复制\(name)")
+            .accessibilityValue(status ?? "")
+            .help(feedback?.copied == false ? failure : "复制\(name)")
+            .task(id: feedback?.id) {
+                guard let result = feedback else { return }
+                do { try await Task.sleep(for: .milliseconds(result.copied ? 600 : 1500)) } catch { return }
+                guard feedback?.id == result.id else { return }
+                withAnimation(result.copied ? .easeOut(duration: 0.2) : nil) { feedback = nil }
+            }
+        }
+        .frame(minHeight: 44)
     }
 }
 
