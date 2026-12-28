@@ -1,10 +1,12 @@
 # OldPad — A Launchpad alternative for macOS
 
-**English** · [简体中文](README.zh-CN.md) · [GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) · [Build from source](#build-from-source)
+[**简体中文**](README.zh-CN.md) · 四指捏合打开 Mac 启动台，输入拼音首字母 `rl` 就能找到「日历」。
 
 OldPad is a free, open-source Mac app launcher built with Swift and AppKit. It brings the classic Launchpad experience to **macOS Tahoe (macOS 26)**. Pinch with four fingers to open a full-screen grid, swipe between pages and drag apps into folders.
 
 **Apple silicon · macOS 14 or later · Interface mainly in Simplified Chinese**
+
+[GitHub Releases](https://github.com/ChosenOn1/OldPad/releases) · [Build from source](#build-from-source) · [User guide in Chinese](Docs/Usage.md)
 
 ![OldPad opens the Daily folder, returns to the app grid and finds Calendar by typing cal](Docs/OldPad-demo-en.webp)
 
